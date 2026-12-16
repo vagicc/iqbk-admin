@@ -2,9 +2,11 @@
 
 use axum::extract::{Path, Query, State};
 use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::common::pager::PageParams;
@@ -16,8 +18,6 @@ use crate::template::{render_page, render_single};
 use crate::AppState;
 
 pub fn routes() -> Router<Arc<AppState>> {
-    use axum::routing::get;
-
     Router::new()
         .route("/reptile/test", get(test_html))
         .route("/reptile/test/zhonghuadiancang", get(test_zhdc))
@@ -30,7 +30,9 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/reptile/zhonghuadiancang/chapter/publish/{id}",
             get(publish_chapter),
         )
+        .route("/reptile/zhonghuadiancang/publish", post(publish_books))
         .route("/reptile/zhonghuadiancang/del/{id}", get(delete))
+        .route("/reptile/zhonghuadiancang/del", post(delete_books))
 }
 
 async fn test_html(session: OptionalSession) -> AppResult<Response> {
@@ -195,6 +197,81 @@ async fn publish_book(
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct SelectedBooksForm {
+    #[serde(default)]
+    del_ids: String,
+}
+
+async fn publish_books(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Form(form): Form<SelectedBooksForm>,
+) -> AppResult<Response> {
+    let session = require_session(session)?;
+    let ids = parse_selected_book_ids(&form.del_ids)?;
+    if ids.is_empty() {
+        return hint(&state, "/reptile/zhonghuadiancang", "请先勾选要发布的书籍");
+    }
+
+    let mut published = 0;
+    let mut failures = Vec::new();
+    for id in ids {
+        match ReptileZhdcService::publish_book(&state.db, id, session.admin.id).await {
+            Ok(()) => published += 1,
+            Err(error) => failures.push(format!("ID {}：{}", id, error)),
+        }
+    }
+
+    let message = if failures.is_empty() {
+        format!("整本发布完成，成功发布{}本书籍", published)
+    } else {
+        format!(
+            "批量发布完成：成功{}本，失败{}本。{}",
+            published,
+            failures.len(),
+            failures.join("；")
+        )
+    };
+    hint(&state, "/reptile/zhonghuadiancang", &message)
+}
+
+async fn delete_books(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Form(form): Form<SelectedBooksForm>,
+) -> AppResult<Response> {
+    require_session(session)?;
+    let ids = parse_selected_book_ids(&form.del_ids)?;
+    if ids.is_empty() {
+        return hint(&state, "/reptile/zhonghuadiancang", "请先勾选要删除的书籍");
+    }
+
+    let mut deleted = 0;
+    for id in ids {
+        deleted += ReptileZhdcService::delete(&state.db, id).await?;
+    }
+    hint(
+        &state,
+        "/reptile/zhonghuadiancang",
+        &format!("批量删除完成，共删除{}条数据", deleted),
+    )
+}
+
+fn parse_selected_book_ids(raw_ids: &str) -> AppResult<Vec<i32>> {
+    let mut seen = HashSet::new();
+    raw_ids
+        .split(',')
+        .filter(|raw| !raw.trim().is_empty())
+        .map(|raw| {
+            raw.trim()
+                .parse::<i32>()
+                .map_err(|_| crate::error::AppError::Validation("书籍 ID 格式无效".into()))
+        })
+        .collect::<AppResult<Vec<_>>>()
+        .map(|ids| ids.into_iter().filter(|id| seen.insert(*id)).collect())
+}
+
 async fn publish_chapter(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -229,4 +306,14 @@ fn hint(state: &AppState, jump_url: &str, message: &str) -> AppResult<Response> 
     data.insert("message".into(), Value::String(message.into()));
     let html = render_single("hint.html", data, &state.config.base_url)?;
     Ok(Html(html).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_books_form_accepts_multiple_ids() {
+        assert_eq!(parse_selected_book_ids("12,34").unwrap(), vec![12, 34]);
+    }
 }

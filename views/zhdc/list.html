@@ -65,14 +65,13 @@
 				<!-- 警告(提示) end -->
 
 				<div class="col-md-12 " style="padding-bottom:20px;">
-					<!-- <a href="javascript:history.back(-1);" class="right btn btn-gradient btn-default" style="margin-left:8px;" >后退</a> -->
 					<a href="{{base_url}}reptile/zhonghuadiancang/new" title="新增"
 						class="right btn btn-gradient btn-info">新抓书籍</a>
 					<h4 style="padding-left:10px;">列表<span style="font-size: 12px;"> (共{{list_len}}条)</span></h4>
 				</div>
 
 				<div class="responsive-table">
-					<form method="post" action="{{base_url}}role/delete" onsubmit="return checkboxDelete()"">
+					<form id="zhdcBooksForm" method="post" action="{{base_url}}reptile/zhonghuadiancang/del">
 						<table class=" table table-striped table-bordered" width="100%" cellspacing="0">
 						<thead>
 							<tr>
@@ -168,9 +167,14 @@
 
 									<input type="checkbox" class="icheck pull-left gou" name="checkbox1" />
 									<input type="hidden" name="del_ids" value="">
-									<!-- <input type="button" class="btn btn-gradient btn-danger" value="删除" /> -->
-									<input type="Submit" onclick="return confirm('是否删除选中的数据？？');"
-										class="btn btn-gradient btn-danger" value="删除" />
+									<button type="submit"
+										onclick="return submitSelectedBooks(this, '是否删除选中的数据？？');"
+										formaction="{{base_url}}reptile/zhonghuadiancang/del"
+										class="btn btn-gradient btn-danger">删除</button>
+									<button type="submit"
+										onclick="return submitSelectedBooks(this, '是否将选中的书籍整本发布？');"
+										formaction="{{base_url}}reptile/zhonghuadiancang/publish"
+										class="btn btn-gradient btn-warning">发布书籍</button>
 
 									<!-- <input type="button" class=" btn btn-gradient btn-primary" value="修改" /> -->
 									<a href="{{base_url}}reptile/zhonghuadiancang/new" title="新增"
@@ -306,16 +310,24 @@
 
 	});
 
-	/* 多选删除onsubmit="return checkboxDelete()" */
-	function checkboxDelete() {
-		var arr = new Array();
+	function submitSelectedBooks(button, message) {
+		var ids = [];
 		$("input:checkbox[name='ids']:checked").each(function () {
-			arr.push($(this).val()); //向数组中添加元素  
-		}); //获取界面复选框的所有值
-		// alert(arr);
-		arrType = arr.join(','); //把复选框的值以数组形式存放
-		// alert(arrType);
-		$("input[name='del_ids']").val(arrType);
+			ids.push($(this).val());
+		});
+		if (ids.length === 0) {
+			alert("请先勾选书籍");
+			return false;
+		}
+		if (!confirm(message)) {
+			return false;
+		}
+
+		$("input[name='del_ids']").val(ids.join(','));
+		var form = document.getElementById('zhdcBooksForm');
+		form.action = button.formAction;
+		form.submit();
+		return false;
 	}
 
 	/* 动态修改弹窗里的用户ID */
