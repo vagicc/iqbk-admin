@@ -1,0 +1,83 @@
+{{#*inline "child"}}
+<!-- 中间内容 start -->
+<div class="panel box-shadow-none content-header">
+    <div class="panel-body">
+        <div class="col-md-12">
+            <h3 class="animated fadeInLeft">爬虫-新抓取“中华典藏书籍”</h3>
+            <ol class="animated fadeInDown breadcrumb">
+                <li><a href="{{base_url}}">首页</a></li>
+                <li><a href="{{base_url}}reptile/zhonghuadiancang">处理列表</a></li>
+                <li class="active">抓取</li>
+            </ol>
+        </div>
+    </div>
+</div>
+
+<div class="form-element">
+    <div class="col-md-12 padding-0">
+        <div class="col-md-12">
+            <div class="panel form-element-padding">
+
+                <div class="panel-heading">
+
+                    <a href="javascript:history.back(-1);" class="btn btn-default right">返回</a>
+                    <h4>去抓取“中华典藏”网目录</h4>
+
+                </div>
+                <div class="panel-body" style="padding-bottom:30px;">
+                    <div class="col-md-12">
+                        <form method="post" class="form-horizontal" role="form">
+                            <div class="form-group">
+                                <label class="col-sm-2 control-label text-right">中华典藏官网</label>
+                                <div class="col-sm-10">
+                                    <a href="https://www.diancangwang.cn/" class="form-control" target="_blank" >https://www.diancangwang.cn/</a>
+                                   
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label class="col-sm-2 control-label text-right">抓取的网址</label>
+                                <div class="col-sm-10">
+                                    <a href="https://www.diancang.xyz/" class="form-control" target="_blank">https://www.diancang.xyz/</a>
+                                   
+                                </div> 
+                            </div>
+
+                            <div class="form-group">
+                                <label class="col-sm-2 control-label text-right">书目录URL</label>
+                                <div class="col-sm-10">
+                                    <input type="text" name="url" value="" placeholder="URL" class="form-control"
+                                        required>
+                                </div>
+                            </div>
+
+                             
+
+                            <div class="form-group"><label class="col-sm-2 control-label text-right">
+                                </label>
+                                <div class="col-sm-10">
+                                    <div class="col-sm-12 padding-0">
+
+                                        <!-- <input type="hidden" name="current_price" value="">  -->
+
+
+                                        <input class="submit btn btn-danger" type="submit" value="提交">
+                                        &nbsp; &nbsp; &nbsp;
+                                        <input class="btn btn-default" type="reset" value="重置">
+
+                                    </div>
+
+                                </div>
+                            </div>
+
+
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 中间内容 end -->
+{{/inline}}
+{{> (lookup this "parent")}}

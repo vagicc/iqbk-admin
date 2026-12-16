@@ -1,0 +1,91 @@
+{{#*inline "child"}}
+<div class="col-md-12">
+    <div class="box">
+        <div class="box-header with-border">
+            <h3 class="box-title">新增书籍</h3>
+            <div class="box-tools">
+                <a href="{{base_url}}book/list" class="btn btn-default btn-sm">返回列表</a>
+            </div>
+        </div>
+        <form class="form-horizontal" action="{{base_url}}book/new" method="post">
+            <div class="box-body">
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">书名 <span class="text-red">*</span></label>
+                    <div class="col-sm-8">
+                        <input type="text" name="name" class="form-control" required maxlength="64">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">作者</label>
+                    <div class="col-sm-4">
+                        <input type="text" name="author" class="form-control" maxlength="32">
+                    </div>
+                    <label class="col-sm-2 control-label">出版社</label>
+                    <div class="col-sm-4">
+                        <input type="text" name="publisher" class="form-control" maxlength="64">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">分类</label>
+                    <div class="col-sm-8">
+                        <select name="category_id" class="form-control">
+                            <option value="">请选择</option>
+                            {{#each categories}}
+                            <option value="{{id}}">{{category}}</option>
+                            {{/each}}
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">价格</label>
+                    <div class="col-sm-4">
+                        <input type="text" name="price" class="form-control" placeholder="如 12.50">
+                    </div>
+                    <label class="col-sm-2 control-label">状态</label>
+                    <div class="col-sm-4">
+                        <select name="finish" class="form-control">
+                            <option value="0">未结</option>
+                            <option value="1">完本</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">封面</label>
+                    <div class="col-sm-8">
+                        <input type="text" name="front_cover" class="form-control" placeholder="封面图片 URL">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">简介</label>
+                    <div class="col-sm-8">
+                        <textarea name="description" class="form-control" rows="4" maxlength="500"></textarea>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">SEO 标题</label>
+                    <div class="col-sm-8">
+                        <input type="text" name="seo_title" class="form-control" maxlength="128">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">SEO 关键词</label>
+                    <div class="col-sm-8">
+                        <input type="text" name="seo_keywords" class="form-control" maxlength="255">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">SEO 描述</label>
+                    <div class="col-sm-8">
+                        <textarea name="seo_description" class="form-control" rows="2" maxlength="255"></textarea>
+                    </div>
+                </div>
+            </div>
+            <div class="box-footer">
+                <button type="submit" class="btn btn-primary">保存</button>
+                <a href="{{base_url}}book/list" class="btn btn-default">取消</a>
+            </div>
+        </form>
+    </div>
+</div>
+{{/inline}}
+{{> (lookup this "parent")}}

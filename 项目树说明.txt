@@ -1,0 +1,223 @@
+================================================================================
+admin-iqbk 项目树说明
+================================================================================
+项目根目录: /home/luck/Code/AI/admin-iqbk
+技术栈    : Axum 0.8.9 + SeaORM 2.0.4 + PostgreSQL + Tokio + Handlebars
+更新日期  : 2026-12-01
+统计说明  : 以下忽略 target/。当前共 63 个 Rust 源文件、8340 行 Rust 代码
+            （含注释和空行，不含 Cargo.lock），另有 40 个 HTML 模板。
+
+--------------------------------------------------------------------------------
+一、目录结构
+--------------------------------------------------------------------------------
+
+admin-iqbk/
+├── Cargo.toml                 (180 行) 依赖清单：Axum / SeaORM / Tokio / Handlebars /
+│                                      reqwest / select / tower-http 等
+├── Cargo.lock                 (4248 行) 依赖版本锁定文件，由 Cargo 自动生成
+├── .env                       实际运行配置（包含数据库连接信息，不纳入版本控制）
+├── env.example               (41 行) 环境变量模板
+├── .gitignore                 (20 行) 忽略 target、.env 等
+├── 项目树说明.txt              本文件
+├── migrations/                【空目录·预留】SeaORM 数据库迁移脚本位置
+├── views/                     【40 个 HTML】旧后台页面、框架页、提示页及解析样例
+├── static/                    【静态资源】CSS / JavaScript / 图片 / 字体 / favicon.ico
+└── src/
+    ├── main.rs                (125 行) 程序入口：配置、日志、连库、状态、路由、启动及优雅关闭
+    ├── lib.rs                 (57 行) 库入口：声明模块并定义 AppState / SharedState
+    ├── config.rs              (85 行) AppConfig::from_env() 环境变量加载
+    ├── db.rs                  (71 行) SeaORM 连接池建立与 ping 校验
+    ├── error.rs               (135 行) AppError 统一错误及 HTTP 响应转换
+    ├── template.rs            (157 行) Handlebars 初始化、模板注册和页面/片段渲染
+    │
+    ├── common/                【公共工具层】
+    │   ├── mod.rs             (11 行) 公共模块汇总
+    │   ├── response.rs        (203 行) ApiResponse<T>、PagedData<T>、success()/error()
+    │   ├── pager.rs           (120 行) 分页参数、offset/limit 和 PageInfo
+    │   └── utils.rs           (80 行) random_key、gen_salt、now()、sha1_encrypt
+    │
+    ├── entities/              【SeaORM 实体层：16 个文件，对应 15 张表】
+    │   ├── mod.rs             (62 行) 实体模块汇总
+    │   ├── admins.rs          (51 行) 管理员
+    │   ├── roles.rs           (36 行) 角色
+    │   ├── rights.rs          (34 行) 权限
+    │   ├── menus.rs           (49 行) 菜单
+    │   ├── article.rs         (64 行) 文章主表
+    │   ├── article_category.rs (43 行) 文章分类
+    │   ├── article_content.rs (34 行) 文章正文
+    │   ├── books.rs           (55 行) 书籍
+    │   ├── book_category.rs   (43 行) 书籍分类
+    │   ├── book_chapters.rs   (53 行) 书籍章节及 previous/next 关联
+    │   ├── book_chapters_content.rs (33 行) 章节正文
+    │   ├── column.rs          (54 行) 付费专栏
+    │   ├── record.rs          (43 行) 操作日志
+    │   ├── reptile_zhdc_books.rs   (51 行) 中华典藏爬虫书籍
+    │   └── reptile_zhdc_chapters.rs(43 行) 中华典藏爬虫章节
+    │
+    ├── services/              【业务逻辑与数据访问层：11 个文件】
+    │   ├── mod.rs             (49 行) 服务模块汇总
+    │   ├── admins.rs          (361 行) 管理员 CRUD、登录校验、密码加密和脱敏 DTO
+    │   ├── roles.rs           (133 行) 角色 CRUD、权限序列化和批量删除
+    │   ├── rights.rs          (130 行) 权限 CRUD、菜单权限查询与同步
+    │   ├── menus.rs           (338 行) 菜单 CRUD、菜单树、路径规范化和权限判定
+    │   ├── articles.rs        (227 行) 文章与正文双表 CRUD、分页筛选
+    │   ├── article_category.rs(123 行) 文章分类 CRUD、分页筛选
+    │   ├── books.rs           (177 行) 书籍 CRUD、分页筛选及 money 字段处理
+    │   ├── book_chapters.rs   (81 行) 章节分页列表和正文查询
+    │   ├── columns.rs         (216 行) 专栏 CRUD、分页筛选及价格处理
+    │   └── reptile_zhdc.rs    (516 行) 中华典藏抓取解析、入库、删除及事务发布
+    │
+    ├── controllers/           【JSON API 控制器层：7 个文件】
+    │   ├── mod.rs             (60 行) API 控制器汇总及提取器说明
+    │   ├── auth.rs            (153 行) 登录、登出、当前用户和登录检查
+    │   ├── admins.rs          (129 行) /api/admins CRUD
+    │   ├── roles.rs           (87 行) /api/roles CRUD 及全部角色列表
+    │   ├── articles.rs        (63 行) /api/articles 列表、详情、新建和删除
+    │   ├── books.rs           (64 行) /api/books 列表、详情、新建和删除
+    │   └── columns.rs         (64 行) /api/columns 列表、详情、新建和删除
+    │
+    ├── pages/                 【服务端 HTML 页面层：15 个文件】
+    │   ├── mod.rs             (69 行) 页面路由聚合及 require_session 登录校验
+    │   ├── home.rs            (47 行) 后台首页
+    │   ├── login.rs           (127 行) 登录和退出；登录成功直接 303 跳转首页
+    │   ├── admins.rs          (308 行) 管理员列表、分页、新增、编辑和删除
+    │   ├── roles.rs           (319 行) 角色列表、新增、编辑、删除和批量删除
+    │   ├── rights.rs          (250 行) 权限列表、新增、编辑和删除
+    │   ├── menus.rs           (372 行) 菜单列表、新增、编辑、删除和批量删除
+    │   ├── article.rs         (338 行) 文章列表、新增和编辑
+    │   ├── article_category.rs(219 行) 文章分类列表、新增、编辑和删除
+    │   ├── book.rs            (292 行) 书籍列表、书籍章节页、章节列表和正文 JSON
+    │   ├── column.rs          (326 行) 专栏列表、新增、编辑和删除
+    │   ├── upload.rs          (62 行) Summernote 上传演示 GET/POST
+    │   ├── check.rs           (128 行) 链接检查页面及站内链接 BFS 检查
+    │   ├── demo.rs            (76 行) HTTP 重定向状态码和重复提交演示
+    │   └── reptile.rs         (225 行) 中华典藏列表、抓取、详情、发布和删除页面
+    │
+    ├── middleware/            【会话与认证层】
+    │   ├── mod.rs             (48 行) 中间件汇总及 Warp Filter → Axum 提取器说明
+    │   ├── session.rs         (245 行) SessionCookie 编解码、Session/OptionalSession 提取器
+    │   └── auth.rs            (36 行) RequireAuth 和权限检查辅助函数
+    │
+    └── routes/                【应用路由注册层】
+        └── mod.rs             (90 行) /api、HTML 页面、/static、/favicon.ico、/healthz
+
+--------------------------------------------------------------------------------
+二、views/ 模板结构
+--------------------------------------------------------------------------------
+
+views/
+├── frame_base.html            后台框架页：公共头部、菜单和内容布局
+├── index.html                 后台首页
+├── login.html                 登录页
+├── hint.html                  通用操作提示及跳转页
+├── demo_repeat.html           重复提交演示
+├── upload_demo.html           上传演示
+├── admins/                    管理员列表、新增、编辑
+├── roles/                     角色列表、新增、编辑
+├── rights/                    权限列表、新增、编辑
+├── menus/                     菜单列表、新增、编辑
+├── article/                   文章列表、新增、编辑
+├── article-category/          文章分类列表、新增、编辑
+├── book/                      书籍列表、书籍章节页
+├── chapters/                  全部章节列表
+├── column/                    专栏列表、新增、编辑
+├── check/link.html            链接检查
+├── zhdc/                      中华典藏列表、抓取和书籍章节详情
+├── navbar/                    旧项目孤立导航模板，当前没有对应页面路由
+└── reptile/                   旧项目保留的 HTML 解析样例，不作为页面路由使用
+
+模板通过相对 views/ 的完整路径注册，例如 admins/admins_list.html。
+template.rs 使用 OnceLock 缓存 Handlebars 实例，避免每次请求重复读取模板。
+
+--------------------------------------------------------------------------------
+三、各目录职责与依赖方向
+--------------------------------------------------------------------------------
+
+目录/文件           职责                                                   依赖方向
+------------------  -----------------------------------------------------  -----------------------
+src/common/         通用响应、分页、加密和随机串                             不依赖业务模块
+src/entities/       数据库表的 SeaORM 映射                                   仅依赖 SeaORM
+src/services/       业务规则、事务和数据访问                                 → entities、common
+src/controllers/    JSON 请求解析、调用 Service、返回 ApiResponse             → services、middleware
+src/pages/          HTML 请求解析、表单处理、页面数据组装和重定向             → services、template
+src/middleware/     Cookie 会话解析、用户加载和权限校验                       → services、entities
+src/template.rs     Handlebars 注册、公共模板变量及 HTML 渲染                 → middleware、error
+src/routes/         组合 API、页面、静态资源和特殊路由                        → controllers、pages
+src/main.rs         应用装配和启动                                           → 各顶层模块
+views/              服务端 HTML 模板                                         由 template.rs 加载
+static/             浏览器静态资源                                           由 ServeDir 提供
+
+--------------------------------------------------------------------------------
+四、请求流转路径
+--------------------------------------------------------------------------------
+
+1. HTML 后台页面
+
+HTTP 请求
+   │
+   ▼
+routes::register() → pages::*::routes()
+   │
+   ▼
+OptionalSession / require_session
+   │  未登录：重定向到 /login
+   ▼
+pages/*.rs                State / Query / Path / Form / Multipart 提取参数
+   │
+   ▼
+services/*.rs             业务规则、SeaORM 查询和事务
+   │
+   ▼
+template.rs               注入菜单、当前管理员、base_url 等公共变量
+   │
+   ▼
+Html / Redirect / JSON    页面、重定向或章节正文响应
+
+登录成功时，POST /login/check 直接返回 303 See Other + Location: /，
+同时写入会话 Cookie，不再经过 hint.html 中间提示页。
+
+2. JSON API
+
+HTTP 请求 → /api/* → controllers/*.rs → services/*.rs → entities/*.rs
+          → SeaORM / sqlx → PostgreSQL → ApiResponse<T> JSON
+
+3. 静态与系统路由
+
+/static/*       由 tower-http ServeDir 提供。
+/favicon.ico    由 ServeFile 直接映射到 static/favicon.ico。
+/healthz        返回健康检查文本。
+
+--------------------------------------------------------------------------------
+五、迁移与实现说明
+--------------------------------------------------------------------------------
+
+1. 项目同时提供 JSON API 和旧风格服务端 HTML 后台，不再只是早期 JSON API 骨架。
+2. views/ 与 static/ 已包含旧项目资源；主要旧后台页面已接入 Axum 路由。
+3. 会话 Cookie 保持旧格式，可复用旧登录态；HTML 页面未登录时重定向至登录页。
+4. 中华典藏使用 reqwest + select 抓取和解析，发布时写入书籍、章节和章节正文，
+   并使用事务避免留下部分发布数据。
+5. navbar/ 是旧项目本身没有路由的孤立模板；reptile/ 下文件是解析样例，均未凭空
+   增加业务路由。旧项目的部分测试/诊断路由也未纳入正式后台功能。
+6. migrations/ 仍为空目录，当前沿用既有 PostgreSQL 数据库结构。
+7. entities/ 为 mod.rs + 15 张表；字段映射包括 int4→i32、int8→i64、
+   smallint→i16、timestamp→NaiveDateTime，money 字段需避免不必要的完整模型解码。
+8. lib.rs 与 main.rs 分离：库名为 admin_iqbk_lib，二进制名为 admin-iqbk，
+   便于集成测试和后续复用。
+
+--------------------------------------------------------------------------------
+六、环境变量（.env）对照
+--------------------------------------------------------------------------------
+
+变量名          必需  默认值/示例              说明
+--------------  ----  -----------------------  --------------------------------
+PORT            否    5813                     服务监听端口
+DATABASE_URL    是    无                       PostgreSQL 连接串
+BASE_URL        否    //127.0.0.1:5813/        模板静态资源和分页的基础地址
+SESSION_NAME    否    xust_admin               会话 Cookie 名称
+PER_PAGE        否    18                       默认分页条数
+RUST_LOG        否    Info                     Off/Error/Warn/Info/Debug/Trace
+
+main.rs 先加载 .env，再初始化 tracing，因此 .env 中的 RUST_LOG 会生效。
+实际数据库账号和密码只保存在 .env，本说明不记录敏感配置。
+
+================================================================================

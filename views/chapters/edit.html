@@ -1,0 +1,80 @@
+{{#*inline "child"}}
+<div class="col-md-12">
+    <div class="box">
+        <div class="box-header with-border">
+            <h3 class="box-title">修改章节</h3>
+            <div class="box-tools">
+                <a href="{{return_url}}" class="btn btn-default btn-sm">返回</a>
+            </div>
+        </div>
+        <form class="form-horizontal" action="{{form_action}}" method="post">
+            <div class="box-body">
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">章节标题 <span class="text-red">*</span></label>
+                    <div class="col-sm-8">
+                        <input type="text" name="title" class="form-control" required maxlength="128" value="{{edit.title}}">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">书名</label>
+                    <div class="col-sm-4">
+                        <input type="text" name="book_name" class="form-control" maxlength="64" value="{{edit.book_name}}">
+                    </div>
+                    <label class="col-sm-2 control-label">作者</label>
+                    <div class="col-sm-4">
+                        <input type="text" name="author" class="form-control" maxlength="32" value="{{edit.author}}">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">发布</label>
+                    <div class="col-sm-4">
+                        <select name="publish" class="form-control">
+                            <option value="0" {{#if (eq edit.publish "0")}}selected{{/if}}>不发布</option>
+                            <option value="1" {{#if (eq edit.publish "1")}}selected{{/if}}>发布</option>
+                        </select>
+                    </div>
+                    <label class="col-sm-2 control-label">上一章 ID</label>
+                    <div class="col-sm-4">
+                        <input type="number" name="previous" class="form-control" value="{{edit.previous}}">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">下一章 ID</label>
+                    <div class="col-sm-4">
+                        <input type="number" name="next" class="form-control" value="{{edit.next}}">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">SEO 标题</label>
+                    <div class="col-sm-8">
+                        <input type="text" name="seo_title" class="form-control" maxlength="128" value="{{edit.seo_title}}">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">SEO 关键词</label>
+                    <div class="col-sm-8">
+                        <input type="text" name="seo_keywords" class="form-control" maxlength="255" value="{{edit.seo_keywords}}">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">SEO 描述</label>
+                    <div class="col-sm-8">
+                        <textarea name="seo_description" class="form-control" rows="2" maxlength="255">{{edit.seo_description}}</textarea>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">正文</label>
+                    <div class="col-sm-8">
+                        <textarea name="content" class="form-control" rows="12" style="font-family:monospace">{{edit.content}}</textarea>
+                    </div>
+                </div>
+            </div>
+            <div class="box-footer">
+                <button type="submit" class="btn btn-primary">保存</button>
+                <a href="{{return_url}}" class="btn btn-default">取消</a>
+            </div>
+        </form>
+    </div>
+</div>
+{{/inline}}
+{{> (lookup this "parent")}}

@@ -1,0 +1,1772 @@
+================================================================================
+                    admin-iqbk 项目开发教程（Rust 新手版）
+================================================================================
+
+项目：admin-iqbk
+技术栈：Rust 2021 + axum 0.8 + SeaORM 2.0 + PostgreSQL + Handlebars
+适用对象：刚接触 Rust，但已经会一点其他语言（PHP / Java / Python / Go 等）的同学
+
+本教程用一个完整的例子贯穿始终：新增一张“公告表 notice”，
+然后完成列表、新增、修改、删除、批量删除，再把它挂到后台左侧菜单，
+最后用 SeaORM Migration 把表结构安全地发布到正式生产环境。
+
+照着做完，你就能独立在本项目里增加一个全新的后台功能模块。
+
+
+================================================================================
+第一章 先把项目跑起来
+================================================================================
+
+1.1 环境准备
+--------------------------------------------------------------------------------
+
+需要安装：
+
+  1. Rust 工具链（rustc、cargo）
+     安装后执行：
+       rustc --version
+       cargo --version
+     本项目使用 edition 2021，建议 Rust 1.80 以上。
+
+  2. PostgreSQL 客户端（psql）
+     用于连数据库、执行 SQL、检查表结构。
+
+  3. 一个能看日志的终端。
+
+1.2 配置 .env
+--------------------------------------------------------------------------------
+
+项目根目录需要有 .env 文件（可以从 .env.example 复制）：
+
+  cp .env.example .env
+
+最少要改这几项：
+
+  PORT=5818
+  DATABASE_URL=postgres://用户名:密码@127.0.0.1:5432/xust
+  BASE_URL=//127.0.0.1:5818/
+  SESSION_NAME=xust_admin
+  PER_PAGE=18
+  RUST_LOG=Info
+
+说明：
+  - DATABASE_URL 是唯一必填项，缺失时程序启动会 panic。
+  - BASE_URL 会拼在模板静态资源、分页链接前面，末尾要带斜杠。
+  - 开发时可以把 RUST_LOG 改成 Debug，能看到每条 SQL。
+
+1.3 启动
+--------------------------------------------------------------------------------
+
+  cargo run
+
+看到下面这些日志就说明启动成功：
+
+  ========== admin-iqbk 启动 ==========
+  配置加载完成: PORT=5818
+  数据库连接成功
+  服务监听地址: http://0.0.0.0:5818
+  服务启动成功，等待请求中...
+
+浏览器打开：
+
+  http://127.0.0.1:5818/
+
+第一次启动如果提示 5813/5818 端口被占用，先确认是不是已经有一个实例在跑：
+
+  ss -ltnp | grep 5818
+
+1.4 目录职责（先记住这张表）
+--------------------------------------------------------------------------------
+
+  src/main.rs            程序入口：读配置、连数据库、启动 HTTP 服务
+  src/lib.rs             库入口：声明模块，定义 AppState
+  src/config.rs          环境变量读取
+  src/db.rs              SeaORM 数据库连接池
+  src/error.rs           统一错误类型 AppError 和 AppResult
+  src/routes/mod.rs      总路由注册（/api、页面、静态资源）
+  src/entities/          每张表一个文件，SeaORM 实体
+  src/services/          业务逻辑和数据库操作
+  src/pages/             后台 HTML 页面（列表、新增、修改、删除）
+  src/controllers/       JSON API（可选，后台页面用不到）
+  src/middleware/        Cookie 会话、登录校验、权限校验
+  src/template.rs        Handlebars 模板渲染
+  views/                 HTML 模板
+  static/                CSS / JS / 图片
+  migrations/            SeaORM 数据库迁移（当前为空目录，第五章会建）
+
+分层调用关系：
+
+  浏览器请求
+     ↓
+  routes（路由）
+     ↓
+  pages（解析表单、组装页面数据）
+     ↓
+  services（业务规则 + 数据库操作）
+     ↓
+  entities（SeaORM 实体）
+     ↓
+  PostgreSQL
+
+1.5 新手必须掌握的 Rust 语法
+--------------------------------------------------------------------------------
+
+(1) 变量默认不可变
+
+    let a = 1;          // 不能修改
+    let mut b = 1;      // 可以修改
+    b = 2;
+
+(2) Option<T>：可能没有值
+
+    let name: Option<String> = Some("张三".to_string());
+    let none: Option<String> = None;
+
+    // 取出值
+    if let Some(v) = name {
+        println!("{}", v);
+    }
+
+    // 提供默认值
+    let v = none.unwrap_or_else(|| "默认".to_string());
+
+本项目大量使用 Option：
+  - 数据库可空字段 -> Option<T>
+  - URL 可选查询参数 -> Option<T>
+  - 表单可选字段 -> Option<T>
+
+(3) Result<T, E> 和 ? 运算符
+
+    pub async fn find(id: i32) -> AppResult<Model> {
+        let row = Entity::find_by_id(id)
+            .one(db)
+            .await?                       // 数据库错误自动向上返回
+            .ok_or_else(|| AppError::NotFound("不存在".into()))?;
+        Ok(row)
+    }
+
+  ? 的作用：
+    如果结果是 Err，就直接 return Err；
+    如果是 Ok，就把里面的值取出来继续往下走。
+
+(4) struct 和 impl
+
+    struct UserService;
+
+    impl UserService {
+        pub async fn list(db: &DatabaseConnection) -> AppResult<Vec<Model>> {
+            // ...
+        }
+    }
+
+  本项目所有 Service 都是这种“空结构体 + impl”的写法。
+
+(5) async / await
+
+  数据库、文件、HTTP 都是异步操作，调用时必须 .await。
+  页面 handler 本身也是 async fn。
+
+(6) Arc 共享状态
+
+  AppState 被 Arc 包起来，所有请求共享同一个数据库连接池和配置。
+
+(7) 模块声明
+
+  新增一个文件 src/services/notice.rs 后，必须在 src/services/mod.rs 里加：
+
+    pub mod notice;
+
+  否则 Rust 根本不会编译这个文件。entities、pages 同理。
+
+(8) serde
+
+  #[derive(Serialize, Deserialize)] 让结构体可以在 JSON 和 Rust 之间转换。
+  模板渲染时会把实体序列化成 JSON，所以实体一般都带 Serialize。
+
+
+================================================================================
+第二章 新增一张表
+================================================================================
+
+2.1 设计表结构
+--------------------------------------------------------------------------------
+
+我们要做一张“公告表”，字段如下：
+
+  字段名          类型             可空   说明
+  ------------    -------------    ----   --------------------------
+  id              serial           否     主键，自增
+  title           varchar(100)     否     公告标题
+  content         text             是     公告正文
+  is_show         boolean          否     是否显示，默认 true
+  order_by        smallint         否     排序，默认 1
+  create_id       int4             是     创建人 ID
+  create_time     timestamp        是     创建时间
+  modify_id       int4             是     修改人 ID
+  modify_time     timestamp        是     修改时间
+
+命名习惯：
+  - 表名用单数小写，比如 notice、book_category。
+  - 多个单词用下划线。
+  - 时间字段统一用 timestamp（不带时区），Rust 对应 chrono::NaiveDateTime。
+
+2.2 开发环境先手动建表
+--------------------------------------------------------------------------------
+
+开发阶段图快，可以直接用 psql 执行：
+
+  psql "postgres://用户名:密码@127.0.0.1:5432/xust"
+
+  CREATE TABLE notice (
+      id           serial PRIMARY KEY,
+      title        varchar(100) NOT NULL,
+      content      text,
+      is_show      boolean NOT NULL DEFAULT true,
+      order_by     smallint NOT NULL DEFAULT 1,
+      create_id    int4,
+      create_time  timestamp,
+      modify_id    int4,
+      modify_time  timestamp
+  );
+
+注意：
+  正式环境不要这样手敲，正式环境必须用第五章的 Migration。
+  开发环境先手建表只是为了让第三章的代码能马上跑起来。
+
+2.3 写 SeaORM 实体
+--------------------------------------------------------------------------------
+
+新建文件：src/entities/notice.rs
+
+--------------------------------------------------------------------------------
+//! notice 表 - 站内公告
+
+use sea_orm::entity::prelude::*;
+
+/// 表名常量
+pub const TABLE_NAME: &str = "notice";
+
+/// 关联关系（这张表暂时不和别的表关联，所以是空枚举）
+#[derive(Debug, Clone, Copy, EnumIter, DeriveRelation)]
+pub enum Relation {}
+
+/// 表结构映射
+#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, serde::Serialize, serde::Deserialize)]
+#[sea_orm(table_name = "notice")]
+pub struct Model {
+    #[sea_orm(primary_key)]
+    pub id: i32,
+    pub title: String,
+    pub content: Option<String>,
+    pub is_show: bool,
+    pub order_by: i16,
+    pub create_id: Option<i32>,
+    pub create_time: Option<chrono::NaiveDateTime>,
+    pub modify_id: Option<i32>,
+    pub modify_time: Option<chrono::NaiveDateTime>,
+}
+
+impl ActiveModelBehavior for ActiveModel {}
+--------------------------------------------------------------------------------
+
+字段类型对应关系（必须背下来）：
+
+  PostgreSQL            Rust
+  -------------------   -----------------------------
+  int4 / integer        i32
+  int8 / bigint         i64
+  smallint              i16
+  varchar / text        String
+  boolean               bool
+  timestamp             chrono::NaiveDateTime
+  numeric / decimal     BigDecimal
+  可空字段              外面再包一层 Option<T>
+
+特别注意：
+  PostgreSQL 的 money 类型不能直接映射成 BigDecimal。
+  本项目 books.price、column.price 就是 money，所以那些 Service 在
+  读取时用表达式转换，在更新时避免 RETURNING 整行。
+  新表如果没有特殊理由，金额请用 numeric(10,2)，不要用 money。
+
+2.4 注册实体
+--------------------------------------------------------------------------------
+
+编辑 src/entities/mod.rs，在列表里加一行（保持字母顺序）：
+
+  pub mod notice;
+
+到这里，SeaORM 已经认识这张表了，但还没有任何业务代码。
+
+
+================================================================================
+第三章 开发增删改查（CRUD）
+================================================================================
+
+3.1 写 Service：src/services/notice.rs
+--------------------------------------------------------------------------------
+
+Service 负责所有数据库操作。页面 handler 不直接写 SQL。
+
+--------------------------------------------------------------------------------
+//! 公告服务
+
+use crate::common::pager::PageParams;
+use crate::common::response::PagedData;
+use crate::common::utils::now;
+use crate::entities::notice::{Column, Entity as NoticeEntity, Model as NoticeModel};
+use crate::error::{AppError, AppResult};
+
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, Set,
+};
+
+pub struct NoticeService;
+
+impl NoticeService {
+    /// 分页列表，支持按标题模糊搜索、按是否显示筛选
+    pub async fn list(
+        db: &sea_orm::DatabaseConnection,
+        params: &PageParams,
+        filter: NoticeListFilter,
+    ) -> AppResult<PagedData<NoticeModel>> {
+        let mut query = NoticeEntity::find();
+        let mut count_query = NoticeEntity::find();
+
+        if let Some(title) = filter.title.filter(|v| !v.is_empty()) {
+            let like = format!("%{}%", title);
+            query = query.filter(Column::Title.like(&like));
+            count_query = count_query.filter(Column::Title.like(&like));
+        }
+
+        // 0 = 不显示，1 = 显示，其他值（如下拉框的 3）不参与筛选
+        if let Some(show) = filter.is_show.filter(|v| (0..=1).contains(v)) {
+            query = query.filter(Column::IsShow.eq(*show == 1));
+            count_query = count_query.filter(Column::IsShow.eq(*show == 1));
+        }
+
+        let total = count_query.count(db).await? as i64;
+        let items = query
+            .order_by_asc(Column::OrderBy)
+            .order_by_desc(Column::Id)
+            .limit(params.limit())
+            .offset(params.offset())
+            .all(db)
+            .await?;
+
+        Ok(PagedData::new(items, total, params.page, params.per_page))
+    }
+
+    /// 按 ID 查一条
+    pub async fn find_by_id(
+        db: &sea_orm::DatabaseConnection,
+        id: i32,
+    ) -> AppResult<Option<NoticeModel>> {
+        Ok(NoticeEntity::find_by_id(id).one(db).await?)
+    }
+
+    /// 新增
+    pub async fn create(
+        db: &sea_orm::DatabaseConnection,
+        input: NoticeInput,
+        admin_id: i32,
+    ) -> AppResult<NoticeModel> {
+        let model = NoticeModel {
+            id: 0,
+            title: input.title,
+            content: Some(input.content),
+            is_show: input.is_show == 1,
+            order_by: input.order_by,
+            create_id: Some(admin_id),
+            create_time: Some(now()),
+            modify_id: None,
+            modify_time: None,
+        };
+
+        // 关键：自增主键必须设为 NotSet，否则 SeaORM 会真的插入 id=0
+        let mut active = model.into_active_model();
+        active.id = sea_orm::ActiveValue::NotSet;
+
+        Ok(NoticeEntity::insert(active).exec_with_returning(db).await?)
+    }
+
+    /// 修改
+    pub async fn update(
+        db: &sea_orm::DatabaseConnection,
+        id: i32,
+        input: NoticeInput,
+        admin_id: i32,
+    ) -> AppResult<NoticeModel> {
+        let notice = NoticeEntity::find_by_id(id)
+            .one(db)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("公告 ID={} 不存在", id)))?;
+
+        let mut active = notice.into_active_model();
+        active.title = Set(input.title);
+        active.content = Set(Some(input.content));
+        active.is_show = Set(input.is_show == 1);
+        active.order_by = Set(input.order_by);
+        active.modify_id = Set(Some(admin_id));
+        active.modify_time = Set(Some(now()));
+
+        Ok(active.update(db).await?)
+    }
+
+    /// 删除
+    pub async fn delete(db: &sea_orm::DatabaseConnection, id: i32) -> AppResult<u64> {
+        Ok(NoticeEntity::delete_by_id(id)
+            .exec(db)
+            .await?
+            .rows_affected)
+    }
+}
+
+/// 列表筛选条件
+pub struct NoticeListFilter {
+    pub title: Option<String>,
+    pub is_show: Option<i16>,
+}
+
+/// 新增/修改共用输入
+pub struct NoticeInput {
+    pub title: String,
+    pub content: String,
+    pub is_show: i16,
+    pub order_by: i16,
+}
+--------------------------------------------------------------------------------
+
+逐段解释：
+
+  1. 同时建 query 和 count_query
+     因为列表要返回两样东西：当前页数据 + 总条数。
+     两者的 WHERE 条件必须完全一致，否则分页数字会不对。
+
+  2. .limit() / .offset()
+     LIMIT 取多少条，OFFSET 跳过多少条，二者由 PageParams 算好。
+
+  3. .exec_with_returning()
+     插入后返回完整行，省一次查询。
+     如果表里有 money 字段，不能用它，见第六章第 3 条。
+
+  4. ActiveValue::NotSet
+     只有设置成 NotSet，数据库才会用 serial 自动生成主键。
+
+3.2 注册 Service
+--------------------------------------------------------------------------------
+
+编辑 src/services/mod.rs，加：
+
+  pub mod notice;
+
+3.3 写页面：src/pages/notice.rs
+--------------------------------------------------------------------------------
+
+这个文件负责四件事：
+  - 定义 URL
+  - 解析 URL 参数 / 表单
+  - 调 Service
+  - 渲染模板或跳转
+
+--------------------------------------------------------------------------------
+//! 公告管理页面
+
+use axum::extract::{Path, Query, State};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::{Form, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+
+use crate::common::pager::PageParams;
+use crate::error::{AppError, AppResult};
+use crate::middleware::session::OptionalSession;
+use crate::pages::require_session;
+use crate::services::notice::{NoticeInput, NoticeListFilter, NoticeService};
+use crate::template::{render_page, render_single};
+use crate::AppState;
+
+/// 所有公告相关 URL
+pub fn routes() -> Router<Arc<AppState>> {
+    use axum::routing::{get, post};
+
+    Router::new()
+        .route("/notice/index", get(list_first))
+        .route("/notice/index/{page}", get(list_page))
+        .route("/notice/create", get(create_page).post(do_create))
+        .route("/notice/create/", get(create_page).post(do_create))
+        .route("/notice/edit/{id}", get(edit_page).post(do_edit))
+        .route("/notice/delete/{id}", get(delete))
+        .route("/notice/expurgate", post(do_expurgate))
+        .route("/notice/expurgate/", post(do_expurgate))
+}
+
+/// 列表的 URL 查询参数
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct NoticeQuery {
+    pub title: Option<String>,
+    pub is_show: Option<i16>,
+}
+
+async fn list_first(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Query(query): Query<NoticeQuery>,
+) -> AppResult<Response> {
+    list_impl(state, session, 1, query).await
+}
+
+async fn list_page(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Path(page): Path<u32>,
+    Query(query): Query<NoticeQuery>,
+) -> AppResult<Response> {
+    list_impl(state, session, page, query).await
+}
+
+async fn list_impl(
+    state: Arc<AppState>,
+    session: OptionalSession,
+    page: u32,
+    query: NoticeQuery,
+) -> AppResult<Response> {
+    // 未登录会返回 Redirect("/login")
+    let session = require_session(session)?;
+
+    let params = PageParams {
+        page,
+        per_page: state.config.per_page,
+    };
+
+    let paged = NoticeService::list(
+        &state.db,
+        &params,
+        NoticeListFilter {
+            title: query.title.clone(),
+            is_show: query.is_show,
+        },
+    )
+    .await?;
+
+    let mut data = Map::new();
+    data.insert("list_len".into(), json!(paged.total));
+    data.insert("list".into(), serde_json::to_value(&paged.items)?);
+    data.insert(
+        "pages".into(),
+        json!(params.page_links(
+            &state.config.base_url,
+            "notice/index",
+            paged.total
+        )),
+    );
+    data.insert("get".into(), serde_json::to_value(&query)?);
+
+    let html = render_page(
+        &state.db,
+        "notice/list.html",
+        data,
+        &session,
+        &state.config.base_url,
+    )
+    .await?;
+
+    Ok(Html(html).into_response())
+}
+
+async fn create_page(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+) -> AppResult<Response> {
+    let session = require_session(session)?;
+    let html = render_page(
+        &state.db,
+        "notice/create.html",
+        Map::new(),
+        &session,
+        &state.config.base_url,
+    )
+    .await?;
+    Ok(Html(html).into_response())
+}
+
+/// 新增/修改表单
+#[derive(Debug, Deserialize)]
+pub struct NoticeForm {
+    pub title: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default = "default_is_show")]
+    pub is_show: i16,
+    #[serde(default = "default_order_by")]
+    pub order_by: i16,
+}
+
+fn default_is_show() -> i16 {
+    1
+}
+
+fn default_order_by() -> i16 {
+    1
+}
+
+impl NoticeForm {
+    fn validate(&self) -> AppResult<()> {
+        if self.title.trim().is_empty() {
+            return Err(AppError::Validation("公告标题不能为空".into()));
+        }
+        if !(0..=1).contains(&self.is_show) {
+            return Err(AppError::Validation("是否显示只能为 0 或 1".into()));
+        }
+        Ok(())
+    }
+
+    fn into_input(self) -> NoticeInput {
+        NoticeInput {
+            title: self.title,
+            content: self.content,
+            is_show: self.is_show,
+            order_by: self.order_by,
+        }
+    }
+}
+
+async fn do_create(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Form(form): Form<NoticeForm>,
+) -> AppResult<Response> {
+    let session = require_session(session)?;
+    form.validate()?;
+    NoticeService::create(&state.db, form.into_input(), session.admin.id).await?;
+    hint(&state, "/notice/index", "新增公告成功！")
+}
+
+async fn edit_page(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Path(id): Path<i32>,
+) -> AppResult<Response> {
+    let session = require_session(session)?;
+
+    let notice = match NoticeService::find_by_id(&state.db, id).await? {
+        Some(notice) => notice,
+        None => {
+            return hint(&state, "/notice/index", "查无此数据: notice 表");
+        }
+    };
+
+    let mut data = Map::new();
+    data.insert("edit".into(), serde_json::to_value(notice)?);
+
+    let html = render_page(
+        &state.db,
+        "notice/edit.html",
+        data,
+        &session,
+        &state.config.base_url,
+    )
+    .await?;
+
+    Ok(Html(html).into_response())
+}
+
+async fn do_edit(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Path(id): Path<i32>,
+    Form(form): Form<NoticeForm>,
+) -> AppResult<Response> {
+    let session = require_session(session)?;
+    form.validate()?;
+    NoticeService::update(&state.db, id, form.into_input(), session.admin.id).await?;
+    hint(&state, "/notice/index", "修改公告成功！")
+}
+
+async fn delete(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Path(id): Path<i32>,
+) -> AppResult<Response> {
+    require_session(session)?;
+    NoticeService::delete(&state.db, id).await?;
+    Ok(Redirect::to("/notice/index").into_response())
+}
+
+/// 批量删除表单
+#[derive(Debug, Deserialize)]
+pub struct BatchDeleteForm {
+    #[serde(default)]
+    pub del_ids: String,
+}
+
+async fn do_expurgate(
+    State(state): State<Arc<AppState>>,
+    session: OptionalSession,
+    Form(form): Form<BatchDeleteForm>,
+) -> AppResult<Response> {
+    require_session(session)?;
+
+    for raw in form.del_ids.split(',') {
+        if let Ok(id) = raw.trim().parse::<i32>() {
+            let _ = NoticeService::delete(&state.db, id).await;
+        }
+    }
+
+    Ok(Redirect::to("/notice/index").into_response())
+}
+
+/// 渲染 hint.html 提示页，然后自动跳转
+fn hint(state: &AppState, jump_url: &str, message: &str) -> AppResult<Response> {
+    let mut data = Map::new();
+    data.insert("jump_url".into(), Value::String(jump_url.into()));
+    data.insert("message".into(), Value::String(message.into()));
+    let html = render_single("hint.html", data, &state.config.base_url)?;
+    Ok(Html(html).into_response())
+}
+--------------------------------------------------------------------------------
+
+几个必须理解的细节：
+
+  (1) handler 参数顺序
+      State / OptionalSession / Path / Query 都是“从请求里取”的提取器；
+      Form 是最后一个，必须是最后一个参数。
+
+  (2) require_session
+      未登录时返回 AppError::Redirect("/login")，
+      AppError 实现了 IntoResponse，会自动变成 302。
+
+  (3) hint 提示页
+      新增/修改成功后先显示“成功”提示，再自动跳到列表。
+      删除和批量删除直接 303 回列表。
+
+  (4) page_links 的路径
+      传 "notice/index"，不要带前导斜杠，也不要带页码。
+
+3.4 注册页面
+--------------------------------------------------------------------------------
+
+编辑 src/pages/mod.rs：
+
+  1. 在模块列表里加：
+       pub mod notice;
+
+  2. 在 routes() 里加：
+       .merge(notice::routes())
+
+3.5 写模板
+--------------------------------------------------------------------------------
+
+模板放在 views/notice/ 目录下，三个文件：list.html、create.html、edit.html。
+
+模板的统一结构（本项目所有后台页面都这样）：
+
+  {{#*inline "child"}}
+  ... 页面正文 ...
+  {{/inline}}
+  {{> (lookup this "parent")}}
+
+含义：
+  - 先把页面正文定义成一个叫 child 的片段。
+  - 最后渲染父模板 frame_base.html。
+  - frame_base.html 里会调用 {{> child}}，把正文塞进右侧内容区。
+
+render_page 会自动注入这些变量：
+  parent       固定为 frame_base.html
+  base_url     网站基础地址
+  current      当前菜单行（用于高亮）
+  left_menus   当前角色可见的左侧菜单
+  admin        当前登录管理员
+
+你只需要准备页面自己的数据：list、list_len、pages、get、edit。
+
+(1) views/notice/list.html
+
+--------------------------------------------------------------------------------
+{{#*inline "child"}}
+<div class="panel box-shadow-none content-header">
+    <div class="panel-body">
+        <div class="col-md-12">
+            <h3 class="animated fadeInLeft">公告管理</h3>
+            <ol class="animated fadeInDown breadcrumb col-md-12">
+                <li><a href="/">首页</a></li>
+                <li class="active">列表</li>
+            </ol>
+        </div>
+    </div>
+</div>
+
+<div class="col-md-12 padding-0">
+    <div class="panel">
+        <div class="panel-body">
+
+            <form method="get" class="form-inline" style="margin-bottom:15px;">
+                <input class="form-control" type="text" name="title"
+                       value="{{get.title}}" placeholder="公告标题" style="width:180px;">
+                <select name="is_show" class="form-control">
+                    <option value="3">是否显示</option>
+                    <option value="1" {{#if (eq get.is_show 1)}}selected{{/if}}>显示</option>
+                    <option value="0" {{#if (eq get.is_show 0)}}selected{{/if}}>不显示</option>
+                </select>
+                <input type="submit" class="btn btn-success" value="搜索">
+                <a href="/notice/index" class="btn btn-warning">重置</a>
+                <a href="/notice/create/" class="btn btn-info">新增</a>
+            </form>
+
+            <form method="post" action="/notice/expurgate/"
+                  onsubmit="return checkboxDelete()">
+                <input type="hidden" name="del_ids" value="">
+
+                <table class="table table-striped table-bordered" width="100%">
+                    <thead>
+                        <tr>
+                            <th>选择</th>
+                            <th>ID</th>
+                            <th>标题</th>
+                            <th>状态</th>
+                            <th>排序</th>
+                            <th>创建时间</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {{#if list}}
+                        {{#each list}}
+                        <tr>
+                            <td><input type="checkbox" name="ids" value="{{id}}"></td>
+                            <td>{{id}}</td>
+                            <td>{{title}}</td>
+                            <td>
+                                {{#if is_show}}
+                                <span class="label label-info">显示</span>
+                                {{else}}
+                                <span class="label label-danger">不显示</span>
+                                {{/if}}
+                            </td>
+                            <td>{{order_by}}</td>
+                            <td>{{create_time}}</td>
+                            <td>
+                                <a href="/notice/edit/{{id}}">
+                                    <i class="fa fa-edit"></i> 修改
+                                </a> |
+                                <a style="color:red;" href="/notice/delete/{{id}}"
+                                   onclick="return confirm('确定删除 ID:{{id}} 的公告？');">
+                                    <i class="fa fa-trash-o"></i> 删除
+                                </a>
+                            </td>
+                        </tr>
+                        {{/each}}
+                        {{else}}
+                        <tr>
+                            <td colspan="7" style="text-align:center;">
+                                暂无数据!! 现在<a href="/notice/create/">新增</a>数据
+                            </td>
+                        </tr>
+                        {{/if}}
+                    </tbody>
+                </table>
+
+                <div class="pull-left">
+                    <input type="submit" class="btn btn-danger" value="批量删除"
+                           onclick="return confirm('确定删除选中的数据？');">
+                </div>
+                <div class="pull-right">
+                    {{{pages}}}
+                </div>
+            </form>
+
+        </div>
+    </div>
+</div>
+{{/inline}}
+{{> (lookup this "parent")}}
+--------------------------------------------------------------------------------
+
+说明：
+  - {{x}} 会做 HTML 转义，适合普通文本。
+  - {{{pages}}} 三个大括号，表示原样输出 HTML（分页是后端拼好的 li 片段）。
+  - checkboxDelete() 定义在 frame_base.html 的公共脚本里，
+    作用是把选中的 ids 拼成逗号串写进隐藏字段 del_ids。
+
+(2) views/notice/create.html
+
+--------------------------------------------------------------------------------
+{{#*inline "child"}}
+<div class="panel box-shadow-none content-header">
+    <div class="panel-body">
+        <div class="col-md-12">
+            <h3 class="animated fadeInLeft">新增公告</h3>
+            <p class="animated fadeInDown">
+                <a href="/">首页</a> <span class="fa-angle-right fa"></span>
+                <a href="/notice/index">列表</a> <span class="fa-angle-right fa"></span>
+                新增
+            </p>
+        </div>
+    </div>
+</div>
+
+<div class="form-element">
+    <div class="col-md-12 padding-0">
+        <div class="col-md-12">
+            <div class="panel form-element-padding">
+                <div class="panel-heading">
+                    <a href="javascript:history.back(-1);" class="btn btn-default right">返回</a>
+                    <h4>创建新公告</h4>
+                </div>
+                <div class="panel-body" style="padding-bottom:30px;">
+                    <form method="post" action="/notice/create" class="form-horizontal">
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right">公告标题：</label>
+                            <div class="col-sm-10">
+                                <input type="text" name="title" value="" class="form-control">
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right">公告正文：</label>
+                            <div class="col-sm-10">
+                                <textarea name="content" class="form-control" rows="8"></textarea>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right">是否显示：</label>
+                            <div class="col-sm-10">
+                                <select name="is_show" class="form-control" style="width:180px;">
+                                    <option value="1" selected>显示</option>
+                                    <option value="0">不显示</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right">排序：</label>
+                            <div class="col-sm-10">
+                                <input type="text" name="order_by" value="1"
+                                       class="form-control" style="width:180px;">
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right"> </label>
+                            <div class="col-sm-10">
+                                <input class="btn btn-danger" type="submit" value="提交">
+                                <input class="btn btn-default" type="reset" value="重置">
+                            </div>
+                        </div>
+
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{{/inline}}
+{{> (lookup this "parent")}}
+--------------------------------------------------------------------------------
+
+(3) views/notice/edit.html
+
+--------------------------------------------------------------------------------
+{{#*inline "child"}}
+<div class="panel box-shadow-none content-header">
+    <div class="panel-body">
+        <div class="col-md-12">
+            <h3 class="animated fadeInLeft">修改公告</h3>
+            <p class="animated fadeInDown">
+                <a href="/">首页</a> <span class="fa-angle-right fa"></span>
+                <a href="/notice/index">列表</a> <span class="fa-angle-right fa"></span>
+                修改
+            </p>
+        </div>
+    </div>
+</div>
+
+<div class="form-element">
+    <div class="col-md-12 padding-0">
+        <div class="col-md-12">
+            <div class="panel form-element-padding">
+                <div class="panel-heading">
+                    <a href="javascript:history.back(-1);" class="btn btn-default right">返回</a>
+                    <h4>修改公告</h4>
+                </div>
+                <div class="panel-body" style="padding-bottom:30px;">
+                    <form method="post" action="/notice/edit/{{edit.id}}" class="form-horizontal">
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right">公告标题：</label>
+                            <div class="col-sm-10">
+                                <input type="text" name="title" value="{{edit.title}}"
+                                       class="form-control">
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right">公告正文：</label>
+                            <div class="col-sm-10">
+                                <textarea name="content" class="form-control"
+                                          rows="8">{{edit.content}}</textarea>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right">是否显示：</label>
+                            <div class="col-sm-10">
+                                <select name="is_show" class="form-control" style="width:180px;">
+                                    <option value="1" {{#if edit.is_show}}selected{{/if}}>显示</option>
+                                    <option value="0" {{#unless edit.is_show}}selected{{/unless}}>不显示</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right">排序：</label>
+                            <div class="col-sm-10">
+                                <input type="text" name="order_by" value="{{edit.order_by}}"
+                                       class="form-control" style="width:180px;">
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="col-sm-2 control-label text-right"> </label>
+                            <div class="col-sm-10">
+                                <input class="btn btn-success" type="submit" value="提交">
+                                <input class="btn btn-default" type="button" value="取消"
+                                       onclick="javascript:history.back(-1);">
+                            </div>
+                        </div>
+
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{{/inline}}
+{{> (lookup this "parent")}}
+--------------------------------------------------------------------------------
+
+重要：
+  模板是在进程启动后第一次渲染时扫描注册的，之后不会重新扫描磁盘。
+  所以新增或修改模板文件后，必须重启 cargo run，否则会报“模板不存在”。
+
+3.6 编译并验证
+--------------------------------------------------------------------------------
+
+  cargo check        # 只检查语法和类型，速度快
+  cargo run          # 编译并启动
+
+如果编译报错，优先看第一个 error，后面的错误经常是它引起的。
+
+验证步骤：
+
+  1. 登录后台。
+  2. 直接访问：
+       http://127.0.0.1:5818/notice/index
+  3. 新增、修改、删除、批量删除各点一遍。
+  4. 测试筛选：
+       /notice/index?title=测试
+       /notice/index?is_show=1
+       /notice/index?is_show=0
+  5. 测试分页：数据超过 PER_PAGE 条后点下一页。
+
+如果列表能打开但筛选无效，检查三处字段名是否完全一致：
+
+  1. 模板里的 name="is_show"
+  2. pages/notice.rs 的 NoticeQuery.is_show
+  3. services/notice.rs 的 NoticeListFilter.is_show
+
+三者任何一个不一致，axum 都不会报错，只会静默忽略这个参数。
+这是本项目里最容易踩的坑之一。
+
+3.7 列表页数据变量对照
+--------------------------------------------------------------------------------
+
+  list_len    总条数，模板里显示“(N 条)”
+  list        当前页数据数组，模板里 {{#each list}}
+  pages       分页 HTML 片段，模板里 {{{pages}}}
+  get         当前筛选条件，用于回显输入框和下拉框
+
+
+================================================================================
+第四章 把功能加到后台左侧菜单
+================================================================================
+
+页面能访问了，但左侧菜单里还没有入口。菜单不是写死在代码里，而是存在数据库表
+menus 里，这样运营人员可以在后台自己调整。
+
+4.1 menus 表结构
+--------------------------------------------------------------------------------
+
+  字段        说明
+  ----------  --------------------------------------------------
+  id          主键
+  order_by    排序，越小越靠前
+  path_full   点击后跳转的路径，例如 notice/index
+  name        菜单显示名，例如 公告管理
+  level       1 = 一级菜单，2 = 二级菜单
+  parent      父菜单 id（一级菜单为 NULL）
+  icon        图标 class，例如 fa fa-bullhorn
+  department  部门分组，本项目一般填 NULL
+  is_show     是否显示
+
+4.2 方式一：通过后台界面添加（推荐）
+--------------------------------------------------------------------------------
+
+  1. 用超级管理员登录。
+  2. 打开“菜单管理”。
+  3. 先看一级菜单列表，找到你想挂靠的父菜单，比如“内容管理”，记下它的 id。
+  4. 在该父菜单下点“新增”。
+  5. 填写：
+       菜单名：公告管理
+       路径：notice/index
+       排序：5
+       层级：二级（level = 2）
+       父级：内容管理的 id
+       图标：fa fa-bullhorn
+       是否显示：是
+  6. 保存后刷新后台，左侧菜单就会出现“公告管理”。
+
+4.3 方式二：直接执行 SQL
+--------------------------------------------------------------------------------
+
+先查父菜单 id：
+
+  SELECT id, name, level
+  FROM menus
+  WHERE level = 1
+  ORDER BY order_by;
+
+假设“内容管理”的 id 是 10，则插入二级菜单：
+
+  INSERT INTO menus
+      (order_by, path_full, name, level, parent, icon, department, is_show)
+  VALUES
+      (5, 'notice/index', '公告管理', 2, 10, 'fa fa-bullhorn', NULL, true);
+
+注意：
+  path_full 不要写前导斜杠，也不要写完整 URL。
+  模板会自己拼成 {{base_url}}{{path_full}}。
+
+4.4 权限：非超级管理员还需要授权
+--------------------------------------------------------------------------------
+
+本项目的权限校验发生在 middleware/session.rs：
+每次请求都会把 URL 规范化成前两段，再调用 RightsService::permit。
+
+例如：
+
+  /notice/index        -> notice/index
+  /notice/create       -> notice/create
+  /notice/edit/3       -> notice/edit
+  /notice/delete/3     -> notice/delete
+  /notice/expurgate/   -> notice/expurgate
+
+超级管理员（role = 1）拥有所有权限，不需要额外配置。
+其他角色必须满足两个条件：
+
+  1. rights 表里存在对应 path_full 的权限记录。
+  2. 角色的 rights 数组（int4[]）里包含该权限的 right_id。
+
+权限记录可以手动插：
+
+  INSERT INTO rights (right_name, path_full, right_detail) VALUES
+      ('公告列表',   'notice/index',     '查看公告列表'),
+      ('公告新增',   'notice/create',    '新增公告'),
+      ('公告修改',   'notice/edit',      '修改公告'),
+      ('公告删除',   'notice/delete',    '删除公告'),
+      ('公告批量删除','notice/expurgate', '批量删除公告');
+
+然后在“角色管理”里编辑对应角色，勾选这些权限并保存。
+这是最稳妥的方式，因为角色的 rights 是 PostgreSQL 数组，手写 SQL 容易出错。
+
+必须授权的子路径：
+  notice/index、notice/create、notice/edit、notice/delete、notice/expurgate
+
+只授权 notice/index 是不够的，普通角色点“新增”仍然会没有权限。
+
+4.5 菜单不显示怎么排查
+--------------------------------------------------------------------------------
+
+  1. 检查 menus.is_show 是否为 true。
+  2. 检查 menus.level 是否为 1 或 2，parent 是否填对。
+  3. 检查当前账号的 role 是否为 1；如果不是，检查角色是否勾选了 notice/index 权限。
+  4. 检查 menus.path_full 是否和实际 URL 前两段一致。
+  5. 修改数据库后刷新页面即可，不需要重启服务（菜单是每次请求查库的）。
+
+
+================================================================================
+第五章 用 SeaORM Migration 发布到正式生产环境
+================================================================================
+
+5.1 为什么不能在生产环境手敲 SQL
+--------------------------------------------------------------------------------
+
+手敲 SQL 的问题：
+
+  - 不知道哪些库执行过、哪些没执行。
+  - 多人协作时容易漏字段、顺序错。
+  - 出问题无法回滚。
+  - 测试环境和生产环境结构容易不一致。
+
+Migration 就是“数据库结构的版本控制”：
+每个迁移文件只做一件事，执行过的会记录在 seaql_migrations 表里，
+下次只执行还没执行的部分。
+
+本项目根目录已经有空的 migrations/ 目录，下面把它建成一个独立的小 crate。
+
+5.2 推荐目录结构
+--------------------------------------------------------------------------------
+
+  migrations/
+  ├── Cargo.toml
+  └── src/
+      ├── lib.rs
+      ├── main.rs
+      └── m20261204_000001_create_notice.rs
+
+文件名规则：
+  m + 日期 + 序号 + 动作描述
+  例如 m20261204_000001_create_notice.rs
+  序号保证同一天多个迁移的执行顺序。
+
+5.3 migrations/Cargo.toml
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+[package]
+name = "migration"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+sea-orm-migration = { version = "2.0.4", features = [
+    "cli",
+    "sqlx-postgres",
+    "runtime-tokio-rustls",
+] }
+--------------------------------------------------------------------------------
+
+说明：
+  - cli 提供 run_cli，才能用命令行执行 up/down/status。
+  - sqlx-postgres 提供 PostgreSQL 驱动。
+  - runtime-tokio-rustls 提供异步运行时和 TLS。
+
+如果希望主项目和迁移共用 target/ 和 Cargo.lock，可以在根 Cargo.toml 末尾加：
+
+--------------------------------------------------------------------------------
+[workspace]
+members = [".", "migrations"]
+default-members = ["."]
+resolver = "2"
+--------------------------------------------------------------------------------
+
+这样可以用 cargo run -p migration -- up，
+不加 workspace 也能用 --manifest-path 的方式，见 5.6。
+
+5.4 migrations/src/main.rs
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+use sea_orm_migration::prelude::*;
+
+#[tokio::main]
+async fn main() {
+    cli::run_cli(migration::Migrator).await;
+}
+--------------------------------------------------------------------------------
+
+5.5 migrations/src/lib.rs
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+pub use sea_orm_migration::prelude::*;
+
+mod m20261204_000001_create_notice;
+
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![
+            Box::new(m20261204_000001_create_notice::Migration),
+        ]
+    }
+}
+--------------------------------------------------------------------------------
+
+以后每新增一个迁移文件，都要在这里注册一次，否则不会执行。
+
+5.6 迁移文件：m20261204_000001_create_notice.rs
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+use sea_orm_migration::prelude::*;
+
+#[derive(DeriveMigrationName)]
+pub struct Migration;
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {
+    /// 正向迁移：建表
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table(Notice::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(Notice::Id)
+                            .integer()
+                            .not_null()
+                            .auto_increment()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(Notice::Title)
+                            .string_len(100)
+                            .not_null(),
+                    )
+                    .col(ColumnDef::new(Notice::Content).text())
+                    .col(
+                        ColumnDef::new(Notice::IsShow)
+                            .boolean()
+                            .not_null()
+                            .default(true),
+                    )
+                    .col(
+                        ColumnDef::new(Notice::OrderBy)
+                            .small_integer()
+                            .not_null()
+                            .default(1),
+                    )
+                    .col(ColumnDef::new(Notice::CreateId).integer())
+                    .col(ColumnDef::new(Notice::CreateTime).timestamp())
+                    .col(ColumnDef::new(Notice::ModifyId).integer())
+                    .col(ColumnDef::new(Notice::ModifyTime).timestamp())
+                    .to_owned(),
+            )
+            .await
+    }
+
+    /// 回滚：删表
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(Table::drop().table(Notice::Table).to_owned())
+            .await
+    }
+}
+
+/// 列名常量，避免字符串拼写错误
+#[derive(DeriveIden)]
+enum Notice {
+    Table,
+    Id,
+    Title,
+    Content,
+    IsShow,
+    OrderBy,
+    CreateId,
+    CreateTime,
+    ModifyId,
+    ModifyTime,
+}
+--------------------------------------------------------------------------------
+
+写法说明：
+
+  - DeriveMigrationName 会根据文件名生成迁移名，必须写在 Migration 结构体上。
+  - DeriveIden 把枚举变成数据库标识符，Notice::Table 就是表名 notice。
+  - .if_not_exists() 让表已存在时不会报错。
+  - up 和 down 必须成对写；生产回滚靠 down。
+  - 时间字段用 .timestamp()，对应 Rust 的 NaiveDateTime。
+  - 如果字段有默认值，加 .default(...)，老数据才能平滑升级。
+
+5.7 本地执行
+--------------------------------------------------------------------------------
+
+在项目根目录执行（run_cli 会自动读取 .env 里的 DATABASE_URL）：
+
+  # 查看每个迁移的状态
+  cargo run --manifest-path migrations/Cargo.toml -- status
+
+  # 执行所有未执行的迁移
+  cargo run --manifest-path migrations/Cargo.toml -- up
+
+  # 只执行 1 个
+  cargo run --manifest-path migrations/Cargo.toml -- up -n 1
+
+  # 回滚 1 个
+  cargo run --manifest-path migrations/Cargo.toml -- down -n 1
+
+如果按 5.3 配了 workspace，也可以写成：
+
+  cargo run -p migration -- status
+  cargo run -p migration -- up
+
+执行成功后会看到类似：
+
+  Applying all pending migrations
+  Applying migration 'm20261204_000001_create_notice'
+  Migration 'm20261204_000001_create_notice' has been applied
+
+数据库里会多两张表：
+
+  notice
+  seaql_migrations     <- SeaORM 自动维护，记录已执行的迁移
+
+查看记录：
+
+  psql "$DATABASE_URL" -c "SELECT * FROM seaql_migrations;"
+
+5.8 发布到正式生产环境的完整流程
+--------------------------------------------------------------------------------
+
+原则：先备份，再检查，后执行。
+
+第一步：备份数据库
+
+  pg_dump -Fc "$DATABASE_URL" > backup_$(date +%Y%m%d_%H%M).dump
+
+第二步：确认生产 DATABASE_URL
+
+  不要依赖生产机器上的 .env，显式导出：
+
+    export DATABASE_URL="postgres://用户:密码@生产主机:5432/xust"
+
+  注意：生产密码不要写进代码或提交到 Git。
+
+第三步：编译 release 版迁移程序
+
+  cargo build --release --manifest-path migrations/Cargo.toml
+  # 或
+  cargo build --release -p migration
+
+生成的二进制：
+
+  migrations/target/release/migration       （未配 workspace）
+  target/release/migration                  （配了 workspace）
+
+第四步：把二进制和迁移一起发布
+
+  最简单的做法：把整个 migrations/ 目录和编译好的二进制一起上传到服务器，
+  在服务器上执行：
+
+    ./migration status
+    ./migration up
+
+  如果数据库不允许外网访问，就在能连数据库的跳板机上执行。
+
+第五步：验证
+
+  1. 看命令输出是否全部 applied，没有报错。
+  2. 检查表是否存在：
+       psql "$DATABASE_URL" -c "\d notice"
+  3. 检查迁移记录：
+       psql "$DATABASE_URL" -c "SELECT * FROM seaql_migrations;"
+  4. 启动新版本应用，实际打开公告管理页面，做一次新增和删除。
+
+第六步：回滚（只在出问题时）
+
+  ./migration down -n 1
+
+回滚前一定要确认 down 里写的操作不会删掉真实业务数据。
+建表迁移的 down 是 DROP TABLE，会丢数据，所以回滚前先备份。
+
+5.9 已有数据库怎么接入 Migration
+--------------------------------------------------------------------------------
+
+本项目的生产库是已经存在的，表是历史遗留的，不是 Migration 建的。
+这种情况不要上来就写一个“创建所有旧表”的迁移，否则执行时会报表已存在。
+
+推荐策略：
+
+  方案 A（最常用）
+    只把“今后的变更”写成 Migration。
+    旧表不管，seaql_migrations 从第一条新迁移开始记录。
+    本教程的 notice 建表就属于这种。
+
+  方案 B（全新部署）
+    在空库上写一个基线迁移，把所有表建出来。
+    适合新环境、测试环境、CI。
+
+无论哪种，都不要在生产执行：
+
+  fresh      会删掉所有表再重建
+  reset      会回滚所有迁移
+  refresh    reset + up
+
+这三个命令只允许在本地开发库使用。
+
+5.10 迁移的工程规范
+--------------------------------------------------------------------------------
+
+  1. 一个迁移只做一件事：建表、加字段、加索引分别写。
+  2. 迁移一旦发布到生产，不要再改它的内容。
+     需要修正就新增一条迁移。
+  3. 加字段时优先允许 NULL 或给默认值，避免锁表和老数据不兼容。
+  4. 改字段类型、删字段要非常谨慎，先备份，再分两步发布。
+  5. 大表加索引考虑使用并发建索引（PostgreSQL 的 CREATE INDEX CONCURRENTLY），
+     这种语句不能放在事务里，需要 use_transaction 返回 Some(false)。
+  6. 迁移文件名、lib.rs 注册顺序、实际执行顺序必须一致。
+  7. 每次发布后保留迁移二进制和备份，出问题能快速定位。
+
+5.11 用 sea-orm-cli 生成迁移（可选）
+--------------------------------------------------------------------------------
+
+如果安装了与项目同版本的 sea-orm-cli：
+
+  cargo install sea-orm-cli --version 2.0.4
+
+在 migrations/ 目录下执行：
+
+  cd migrations
+  sea-orm-cli migrate generate create_notice
+
+它会按当前时间生成一个空迁移文件，你只需要填 up / down。
+无论手写还是生成，都别忘了在 lib.rs 的 migrations() 里注册。
+
+
+================================================================================
+第六章 本项目已经踩过的坑（务必看）
+================================================================================
+
+1. 表单里的 Option<i32> 不能接收空字符串
+--------------------------------------------------------------------------------
+
+错误现象：
+  新增书籍时选了“请选择”，提交后返回 422。
+
+原因：
+  下拉框的“请选择”是 <option value="">，提交的是空字符串。
+  axum 的 Form<Option<i32>> 无法把 "" 解析成 Option，直接报错。
+
+正确做法（本项目 book.rs 的做法）：
+  表单字段先用 String 接收，再自己解析：
+
+    pub category_id: String,
+
+    fn category_id_opt(&self) -> Option<i32> {
+        self.category_id.trim().parse::<i32>().ok()
+    }
+
+  空字符串就得到 None。
+
+2. 自增主键必须设置 ActiveValue::NotSet
+--------------------------------------------------------------------------------
+
+错误写法：
+
+    let model = Model { id: 0, ... };
+    Entity::insert(model.into_active_model()).exec(db).await?;
+
+结果会真的往 id 列插入 0，下一次自增就冲突。
+
+正确写法：
+
+    let mut active = model.into_active_model();
+    active.id = sea_orm::ActiveValue::NotSet;
+    Entity::insert(active).exec_with_returning(db).await?;
+
+3. money 类型不能用 RETURNING 解码
+--------------------------------------------------------------------------------
+
+错误现象：
+  修改书籍价格时 500，日志：
+
+    error occurred while decoding column "price":
+    Option<BigDecimal> (NUMERIC) is not compatible with SQL type MONEY
+
+原因：
+  PostgreSQL 的 money 和 numeric 是两种类型。
+  SeaORM 把 price 映射成 BigDecimal，但 UPDATE ... RETURNING * 返回的是 money，
+  解码失败。
+
+正确做法：
+  - 插入用 exec_with_returning_keys（只返回主键），不要返回整行。
+  - 更新用 exec_without_returning，然后再按 ID 查一次。
+  - 读取时用表达式转换：
+
+      .expr_as(Expr::cust("price::numeric"), "price")
+
+  新表金额字段建议直接用 numeric(10,2)，不要用 money。
+
+4. 列表筛选必须在三处保持一致
+--------------------------------------------------------------------------------
+
+  模板 name="xxx"
+  pages 的 Query 结构体字段 xxx
+  services 的 ListFilter 字段 xxx
+
+少一处，参数就会被静默忽略，页面不报错但筛选无效。
+本项目文章列表就曾经漏了 available 和 columns_id，后来才补上。
+
+5. 新增模板后必须重启服务
+--------------------------------------------------------------------------------
+
+template.rs 用 OnceLock 缓存 Handlebars：
+进程启动后第一次渲染时扫描 views/，之后不再扫描。
+所以新增 views/notice/*.html 后，必须重启 cargo run。
+
+6. 普通角色默认没有新路径权限
+--------------------------------------------------------------------------------
+
+新路径第一次被访问时，rights 表会自动新增一条记录，
+但非超级管理员默认没有这个权限，会返回 401 / 跳登录。
+解决：在角色管理里勾选新权限，或者按 4.4 手动授权。
+
+7. 路径规范化只保留前两段
+--------------------------------------------------------------------------------
+
+middleware/session.rs 的 normalize_url_path：
+
+  /notice/edit/3   -> notice/edit
+  /notice/delete/3 -> notice/delete
+
+所以权限和菜单都按两段式配置，不要写完整路径。
+
+8. 分页链接不要带前导斜杠
+--------------------------------------------------------------------------------
+
+  page_links(base_url, "notice/index", total)
+
+生成的链接是：
+
+  //127.0.0.1:5818/notice/index/2
+
+如果写成 "/notice/index"，会拼出双斜杠，虽然浏览器通常能容错，但不规范。
+
+9. cargo build 有时 0.2 秒结束
+--------------------------------------------------------------------------------
+
+如果 cargo 显示 Finished 但没有 Compiling，可能是没有检测到文件变化。
+确认保存后，可以 touch 一下源文件再编译：
+
+  touch src/pages/notice.rs
+  cargo build
+
+10. 修改代码后端口被占用
+--------------------------------------------------------------------------------
+
+旧进程没退干净时，新进程会报：
+
+  Error: Address already in use (os error 98)
+
+先查：
+
+  ss -ltnp | grep 5818
+
+再结束占用进程：
+
+  kill <pid>
+
+
+================================================================================
+第七章 新增一个功能模块的检查清单
+================================================================================
+
+按顺序核对，缺一项都可能导致功能不可用：
+
+  [ ] 1. 数据库表已创建（开发环境手建，生产环境写 Migration）
+  [ ] 2. src/entities/xxx.rs 已创建
+  [ ] 3. src/entities/mod.rs 已加 pub mod xxx;
+  [ ] 4. src/services/xxx.rs 已创建（list / find_by_id / create / update / delete）
+  [ ] 5. src/services/mod.rs 已加 pub mod xxx;
+  [ ] 6. src/pages/xxx.rs 已创建（列表、新增、修改、删除、批量删除）
+  [ ] 7. src/pages/mod.rs 已加 pub mod xxx; 和 .merge(xxx::routes())
+  [ ] 8. views/xxx/list.html、create.html、edit.html 已创建
+  [ ] 9. cargo check 通过
+  [ ] 10. 重启服务（模板才会被重新注册）
+  [ ] 11. 直接访问 /xxx/index 能打开
+  [ ] 12. 新增、修改、删除、批量删除都正常
+  [ ] 13. 筛选参数三处字段名一致
+  [ ] 14. menus 表已插入菜单行（path_full = xxx/index）
+  [ ] 15. 非超级管理员已在角色里勾选权限
+  [ ] 16. 生产环境迁移已备份、status 检查、up 执行、页面验证
+
+
+================================================================================
+附录 A 常用命令速查
+================================================================================
+
+启动开发服务：
+
+  cargo run
+
+只检查编译：
+
+  cargo check
+
+查看 5818 端口占用：
+
+  ss -ltnp | grep 5818
+
+连接数据库：
+
+  psql "$DATABASE_URL"
+
+查看表结构：
+
+  psql "$DATABASE_URL" -c "\d notice"
+
+查看迁移状态：
+
+  cargo run --manifest-path migrations/Cargo.toml -- status
+
+执行迁移：
+
+  cargo run --manifest-path migrations/Cargo.toml -- up
+
+回滚一个迁移：
+
+  cargo run --manifest-path migrations/Cargo.toml -- down -n 1
+
+备份数据库：
+
+  pg_dump -Fc "$DATABASE_URL" > backup_$(date +%Y%m%d_%H%M).dump
+
+恢复数据库：
+
+  pg_restore -d "$DATABASE_URL" --clean --if-exists backup_xxx.dump
+
+
+================================================================================
+附录 B 用 curl 验证页面（可选）
+================================================================================
+
+先登录拿到 Cookie：
+
+  curl -i -c /tmp/cookie.txt \
+    -X POST http://127.0.0.1:5818/login/check \
+    -d "username=admin&passwd=你的密码"
+
+然后带 Cookie 访问：
+
+  curl -b /tmp/cookie.txt http://127.0.0.1:5818/notice/index
+
+检查状态码：
+
+  curl -s -o /dev/null -w "%{http_code}\n" \
+    -b /tmp/cookie.txt http://127.0.0.1:5818/notice/index
+
+  200 表示页面正常；302 表示没登录或没权限；500 表示服务端出错，
+  此时去看终端日志里的第一条 ERROR。
+
+
+================================================================================
+                             教程结束
+================================================================================
+
+最后再强调三句话：
+
+  1. 实体、服务、页面、模板，四层都要注册，少一层就编译不过或页面 404。
+  2. 开发环境可以手建表，正式环境必须走 Migration，并且先备份。
+  3. 改完模板要重启，改完筛选要核对模板、Query、ListFilter 三处字段名。
+
+按照本教程把 notice 模块完整做一遍，再照着检查清单做第二个模块，
+你就能独立开发这个项目的绝大多数后台功能了。
