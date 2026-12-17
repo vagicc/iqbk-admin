@@ -10,12 +10,12 @@
 //! | price            | money          | YES  | 价格 (BigDecimal) |
 //! | category_id      | int4           | YES  | 分类 ID           |
 //! | category         | varchar(20)    | YES  | 分类名            |
-//! | description      | varchar(500)   | YES  | 简介              |
+//! | description      | text           | YES  | 简介              |
 //! | finish           | bool           | YES  | 是否完结          |
 //! | collect          | int8           | YES  | 收藏数            |
 //! | seo_title        | varchar(255)   | YES  | SEO 标题          |
 //! | seo_keywords     | varchar(255)   | YES  | SEO 关键词         |
-//! | seo_description  | varchar(1000)  | YES  | SEO 描述          |
+//! | seo_description  | text           | YES  | SEO 描述          |
 //! | create_id        | int4           | YES  | 创建人 ID         |
 //! | create_time      | timestamp      | YES  | 创建时间          |
 

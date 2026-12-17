@@ -36,9 +36,9 @@
 1.2 配置 .env
 --------------------------------------------------------------------------------
 
-项目根目录需要有 .env 文件（可以从 .env.example 复制）：
+项目根目录需要有 .env 文件（从仓库中的 env.example 复制）：
 
-  cp .env.example .env
+  cp env.example .env
 
 最少要改这几项：
 
@@ -92,7 +92,7 @@
   src/template.rs        Handlebars 模板渲染
   views/                 HTML 模板
   static/                CSS / JS / 图片
-  migrations/            SeaORM 数据库迁移（当前为空目录，第五章会建）
+  migrations/            SeaORM 数据库迁移 crate 和版本化迁移文件
 
 分层调用关系：
 
@@ -1215,7 +1215,9 @@ Migration 就是“数据库结构的版本控制”：
 每个迁移文件只做一件事，执行过的会记录在 seaql_migrations 表里，
 下次只执行还没执行的部分。
 
-本项目根目录已经有空的 migrations/ 目录，下面把它建成一个独立的小 crate。
+本项目已经配置好 SeaORM Migration crate，并加入根 Cargo workspace。
+新增迁移时只需创建 Rust 迁移文件，并在 migrations/src/lib.rs 注册；
+不需要重新创建 migrations/Cargo.toml、main.rs 或 workspace。
 
 5.2 推荐目录结构
 --------------------------------------------------------------------------------
@@ -1225,14 +1227,17 @@ Migration 就是“数据库结构的版本控制”：
   └── src/
       ├── lib.rs
       ├── main.rs
-      └── m20261204_000001_create_notice.rs
+      └── m20261216_220000_widen_book_metadata.rs
 
 文件名规则：
   m + 日期 + 序号 + 动作描述
-  例如 m20261204_000001_create_notice.rs
+  例如 m20261216_220000_widen_book_metadata.rs
   序号保证同一天多个迁移的执行顺序。
 
-5.3 migrations/Cargo.toml
+第一次需要配置迁移项目时才需要以下 Cargo.toml；本项目已有此文件，
+新增迁移不要重复创建或覆盖它。
+
+5.3 migrations/Cargo.toml（了解项目结构用）
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
@@ -1243,6 +1248,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+dotenvy = "0.15"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 sea-orm-migration = { version = "2.0.4", features = [
     "cli",
@@ -1253,10 +1259,12 @@ sea-orm-migration = { version = "2.0.4", features = [
 
 说明：
   - cli 提供 run_cli，才能用命令行执行 up/down/status。
+  - dotenvy 让迁移 CLI 启动时读取项目根目录 .env 中的 DATABASE_URL。
   - sqlx-postgres 提供 PostgreSQL 驱动。
   - runtime-tokio-rustls 提供异步运行时和 TLS。
 
-如果希望主项目和迁移共用 target/ 和 Cargo.lock，可以在根 Cargo.toml 末尾加：
+Cargo workspace 用来把主程序和迁移 crate 组成一个项目，共用 target/ 和 Cargo.lock。
+如果其他项目尚未配置 workspace，可以在根 Cargo.toml 末尾加：
 
 --------------------------------------------------------------------------------
 [workspace]
@@ -1265,8 +1273,11 @@ default-members = ["."]
 resolver = "2"
 --------------------------------------------------------------------------------
 
-这样可以用 cargo run -p migration -- up，
-不加 workspace 也能用 --manifest-path 的方式，见 5.6。
+本项目已经配置了这个 workspace，因此统一使用：
+
+  cargo run -p migration -- up
+
+主程序与迁移 crate 共用根目录 Cargo.lock 和 target/。
 
 5.4 migrations/src/main.rs
 --------------------------------------------------------------------------------
@@ -1276,6 +1287,7 @@ use sea_orm_migration::prelude::*;
 
 #[tokio::main]
 async fn main() {
+    dotenvy::dotenv().ok();
     cli::run_cli(migration::Migrator).await;
 }
 --------------------------------------------------------------------------------
@@ -1286,23 +1298,34 @@ async fn main() {
 --------------------------------------------------------------------------------
 pub use sea_orm_migration::prelude::*;
 
-mod m20261204_000001_create_notice;
+mod m20261216_220000_widen_book_metadata;
 
 pub struct Migrator;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![
-            Box::new(m20261204_000001_create_notice::Migration),
-        ]
+        vec![Box::new(
+            m20261216_220000_widen_book_metadata::Migration,
+        )]
     }
 }
 --------------------------------------------------------------------------------
 
-以后每新增一个迁移文件，都要在这里注册一次，否则不会执行。
+每新增一个迁移文件都要在这里声明 mod，并在 migrations() 里加入 Migration。
+否则 CLI 不会发现或执行这个迁移。迁移应按文件名时间顺序注册。
+例如再新增 m20261217_090000_add_book_flag.rs，就在 lib.rs 中加：
 
-5.6 迁移文件：m20261204_000001_create_notice.rs
+  mod m20261217_090000_add_book_flag;
+
+并在 migrations() 返回的 Vec 中追加：
+
+  Box::new(m20261217_090000_add_book_flag::Migration),
+
+上面的 create_notice 是讲解 create_table 写法的独立例子，不是本项目当前已注册的迁移；
+不要把示例代码直接当成已应用的数据库变更。
+
+5.6 创建表迁移示例：create_notice.rs
 --------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
@@ -1387,37 +1410,103 @@ enum Notice {
   - 时间字段用 .timestamp()，对应 Rust 的 NaiveDateTime。
   - 如果字段有默认值，加 .default(...)，老数据才能平滑升级。
 
+5.6.1 修改已有表的迁移示例：调整书籍描述字段
+--------------------------------------------------------------------------------
+
+修改已有数据库表时，不要直接改旧迁移。创建一条新的迁移，例如：
+
+  migrations/src/m20261216_220000_widen_book_metadata.rs
+
+本项目当前迁移的完整核心代码如下：
+
+--------------------------------------------------------------------------------
+use sea_orm_migration::prelude::*;
+
+#[derive(DeriveMigrationName)]
+pub struct Migration;
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .get_connection()
+            .execute_unprepared(
+                "ALTER TABLE books \
+                    ALTER COLUMN description TYPE TEXT, \
+                    ALTER COLUMN seo_description TYPE TEXT; \
+                 ALTER TABLE book_chapters \
+                    ALTER COLUMN seo_description TYPE TEXT;",
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .get_connection()
+            .execute_unprepared(
+                "ALTER TABLE books \
+                    ALTER COLUMN description TYPE VARCHAR(500), \
+                    ALTER COLUMN seo_description TYPE VARCHAR(1000); \
+                 ALTER TABLE book_chapters \
+                    ALTER COLUMN seo_description TYPE VARCHAR(1000);",
+            )
+            .await?;
+        Ok(())
+    }
+}
+--------------------------------------------------------------------------------
+
+理解这段代码：
+
+  - up 是升级操作；这里把可能超过长度限制的简介、SEO 描述改成 PostgreSQL TEXT。
+  - down 是回滚操作；把字段恢复为原来的 varchar 长度。
+  - execute_unprepared 执行原生 SQL，适合数据库特有语法或多个 ALTER 操作。
+  - await? 让数据库错误向上传递；迁移失败时 SeaORM 不会标记成功。
+  - down 缩短字段可能因为现存值过长而失败，因此生产回滚前必须备份并检查数据。
+  - 修改完成后，同步更新 src/entities/ 对应实体的字段说明；Rust 的 String 类型不变。
+  - 本例刻意不修改 seo_title 和 seo_keywords，它们继续保持原有 varchar(255)。
+
+新增其他迁移的标准步骤：
+
+  1. 使用新的、唯一的日期和序号创建 mYYYYMMDD_HHMMSS_动作名.rs。
+  2. 实现 MigrationTrait 的 up 和 down；操作要尽量可回滚。
+  3. 在 migrations/src/lib.rs 中添加 mod 声明和 Migration 注册。
+  4. 检查迁移状态、备份需要保护的数据，然后在开发库执行 up。
+  5. 验证数据库结构和应用行为后，再将迁移发布到其他环境。
+  6. 迁移一旦在共享环境或生产环境执行，不要修改该迁移文件；
+     后续修正要新建一条迁移。
+
 5.7 本地执行
 --------------------------------------------------------------------------------
 
-在项目根目录执行（run_cli 会自动读取 .env 里的 DATABASE_URL）：
+在项目根目录执行。首次使用时，从示例创建 .env，并将 DATABASE_URL
+修改为目标 PostgreSQL 数据库：
+
+  cp env.example .env
+
+迁移 CLI 启动时会加载项目根目录的 .env。确保连接字符串指向你准备操作的数据库。
 
   # 查看每个迁移的状态
-  cargo run --manifest-path migrations/Cargo.toml -- status
+  cargo run -p migration -- status
 
   # 执行所有未执行的迁移
-  cargo run --manifest-path migrations/Cargo.toml -- up
+  cargo run -p migration -- up
 
   # 只执行 1 个
-  cargo run --manifest-path migrations/Cargo.toml -- up -n 1
+  cargo run -p migration -- up -n 1
 
   # 回滚 1 个
-  cargo run --manifest-path migrations/Cargo.toml -- down -n 1
-
-如果按 5.3 配了 workspace，也可以写成：
-
-  cargo run -p migration -- status
-  cargo run -p migration -- up
+  cargo run -p migration -- down -n 1
 
 执行成功后会看到类似：
 
   Applying all pending migrations
-  Applying migration 'm20261204_000001_create_notice'
-  Migration 'm20261204_000001_create_notice' has been applied
+  Applying migration 'm20261216_220000_widen_book_metadata'
+  Migration 'm20261216_220000_widen_book_metadata' has been applied
 
-数据库里会多两张表：
+SeaORM 会创建迁移记录表：
 
-  notice
   seaql_migrations     <- SeaORM 自动维护，记录已执行的迁移
 
 查看记录：
@@ -1443,19 +1532,17 @@ enum Notice {
 
 第三步：编译 release 版迁移程序
 
-  cargo build --release --manifest-path migrations/Cargo.toml
-  # 或
   cargo build --release -p migration
 
 生成的二进制：
 
-  migrations/target/release/migration       （未配 workspace）
-  target/release/migration                  （配了 workspace）
+  target/release/migration
 
 第四步：把二进制和迁移一起发布
 
-  最简单的做法：把整个 migrations/ 目录和编译好的二进制一起上传到服务器，
-  在服务器上执行：
+  Migration 实现已编译进二进制，不需要在服务器执行 cargo build。
+  将 target/release/migration 上传到能访问目标 PostgreSQL 的机器，
+  并通过环境变量或项目根目录 .env 配好 DATABASE_URL。然后执行：
 
     ./migration status
     ./migration up
@@ -1466,10 +1553,10 @@ enum Notice {
 
   1. 看命令输出是否全部 applied，没有报错。
   2. 检查表是否存在：
-       psql "$DATABASE_URL" -c "\d notice"
+       psql "$DATABASE_URL" -c "\d books"
   3. 检查迁移记录：
        psql "$DATABASE_URL" -c "SELECT * FROM seaql_migrations;"
-  4. 启动新版本应用，实际打开公告管理页面，做一次新增和删除。
+  4. 启动新版本应用，验证本次迁移涉及的功能。
 
 第六步：回滚（只在出问题时）
 
@@ -1489,7 +1576,7 @@ enum Notice {
   方案 A（最常用）
     只把“今后的变更”写成 Migration。
     旧表不管，seaql_migrations 从第一条新迁移开始记录。
-    本教程的 notice 建表就属于这种。
+    本项目的书籍描述字段迁移就属于这种。
 
   方案 B（全新部署）
     在空库上写一个基线迁移，把所有表建出来。
@@ -1523,13 +1610,13 @@ enum Notice {
 
   cargo install sea-orm-cli --version 2.0.4
 
-在 migrations/ 目录下执行：
+在项目根目录运行迁移 CLI 的 generate 子命令：
 
-  cd migrations
-  sea-orm-cli migrate generate create_notice
+  cargo run -p migration -- generate add_book_flag
 
-它会按当前时间生成一个空迁移文件，你只需要填 up / down。
-无论手写还是生成，都别忘了在 lib.rs 的 migrations() 里注册。
+它会按当前时间生成一个空迁移文件。检查新文件路径和内容，然后实现 up / down，
+并确认 migrations/src/lib.rs 中已注册该模块和 Migration。
+如果生成命令不可用，也可以按现有文件名格式手动新建迁移文件。
 
 
 ================================================================================
@@ -1672,7 +1759,7 @@ middleware/session.rs 的 normalize_url_path：
 
 按顺序核对，缺一项都可能导致功能不可用：
 
-  [ ] 1. 数据库表已创建（开发环境手建，生产环境写 Migration）
+  [ ] 1. 数据库表结构已准备好（推荐开发、测试、生产环境统一用 Migration 管理）
   [ ] 2. src/entities/xxx.rs 已创建
   [ ] 3. src/entities/mod.rs 已加 pub mod xxx;
   [ ] 4. src/services/xxx.rs 已创建（list / find_by_id / create / update / delete）
@@ -1716,15 +1803,15 @@ middleware/session.rs 的 normalize_url_path：
 
 查看迁移状态：
 
-  cargo run --manifest-path migrations/Cargo.toml -- status
+  cargo run -p migration -- status
 
 执行迁移：
 
-  cargo run --manifest-path migrations/Cargo.toml -- up
+  cargo run -p migration -- up
 
 回滚一个迁移：
 
-  cargo run --manifest-path migrations/Cargo.toml -- down -n 1
+  cargo run -p migration -- down -n 1
 
 备份数据库：
 

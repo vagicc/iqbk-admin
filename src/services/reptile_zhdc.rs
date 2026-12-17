@@ -185,7 +185,16 @@ impl ReptileZhdcService {
     }
 
     pub async fn publish_book(db: &DatabaseConnection, id: i32, admin_id: i32) -> AppResult<()> {
-        publish_internal(db, id, true, None, admin_id).await
+        let result = publish_internal(db, id, true, None, admin_id).await;
+        if let Err(error) = &result {
+            tracing::error!(
+                source_book_id = id,
+                admin_id,
+                error = %error,
+                "中华典藏整本发布失败"
+            );
+        }
+        result
     }
 
     /// 单章发布会先建立正式书籍及全部章节，仅将指定章节设为已发布。
@@ -266,7 +275,10 @@ async fn publish_internal(
             publish: Set(Some(published)),
             seo_title: Set(chapter.seo_title.clone()),
             seo_keywords: Set(chapter.seo_keywords.clone()),
-            seo_description: Set(chapter.seo_description.clone()),
+            seo_description: Set(chapter
+                .seo_description
+                .as_deref()
+                .map(|value| truncate_chars(value, 160))),
             create_id: Set(Some(admin_id)),
             create: Set(Some(chrono::Utc::now().timestamp())),
             last_time: Set(Some(now())),
@@ -543,6 +555,10 @@ fn summarize(text: &str) -> String {
         .collect()
 }
 
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
 fn seo_title(document: &Document) -> AppResult<String> {
     document
         .find(Name("title"))
@@ -573,4 +589,23 @@ fn resolve_url(base: &Url, href: &str) -> AppResult<String> {
 
 fn parse_error(field: &str) -> AppError {
     AppError::Validation(format!("中华典藏页面解析失败，缺少{}", field))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_chars;
+
+    #[test]
+    fn truncates_seo_description_to_database_character_limit() {
+        let value = "书".repeat(161);
+
+        assert_eq!(truncate_chars(&value, 160), "书".repeat(160));
+    }
+
+    #[test]
+    fn leaves_short_seo_description_unchanged() {
+        let value = "中华典藏";
+
+        assert_eq!(truncate_chars(value, 160), value);
+    }
 }

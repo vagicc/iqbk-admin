@@ -106,7 +106,7 @@ pub fn pagination_html(base_url: &str, path: &str, total: i64, page: u32, per_pa
     if page > 2 && page - show_left > 0 {
         page_html = format!(
             r#"
-        <li><a href="{}/"
+        <li><a href="{}"
             data-ci-pagination-page="1" rel="start">«</a></li>
             "#,
             page_url

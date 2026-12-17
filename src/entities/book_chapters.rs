@@ -13,7 +13,7 @@
 //! | publish          | bool           | YES  | 是否发布          |
 //! | seo_title        | varchar(255)   | YES  | SEO 标题          |
 //! | seo_keywords     | varchar(255)   | YES  | SEO 关键词         |
-//! | seo_description  | varchar(1000)  | YES  | SEO 描述          |
+//! | seo_description  | varchar(160)   | YES  | SEO 描述          |
 //! | create_id        | int4           | YES  | 创建人 ID         |
 //! | create           | int8           | YES  | 创建时间戳        |
 //! | last_time        | timestamp      | YES  | 最后更新时间      |
