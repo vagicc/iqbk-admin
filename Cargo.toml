@@ -1,6 +1,6 @@
 [package]
 # 包名: admin-iqbk, 一个基于 axum + SeaORM 的后台管理系统
-name = "admin-iqbk"
+name = "iqbk-admin"
 version = "0.1.0"
 # edition = "2021" 表示使用 Rust 2021 版本的语言特性（更现代、更安全）
 edition = "2021"
@@ -13,11 +13,11 @@ readme = "README.md"
 
 [lib]
 # 同时生成一个库 crate，方便测试和模块化
-name = "admin_iqbk_lib"
+name = "iqbk_admin_lib"
 path = "src/lib.rs"
 
 [[bin]]
-name = "admin-iqbk"
+name = "iqbk-admin"
 path = "src/main.rs"
 
 [dependencies]

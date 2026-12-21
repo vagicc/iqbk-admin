@@ -12,7 +12,7 @@
 //! 7. 启动 HTTP 服务并监听端口
 //! 8. 等待优雅关闭信号 (Ctrl+C)
 
-use admin_iqbk_lib::*;
+use iqbk_admin_lib::*;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -63,7 +63,7 @@ async fn main() -> anyhow::Result<()> {
     // -------------------------------------------------------------------------
     // SeaORM 的 connect 返回一个连接池 (sqlx 的 PgPool)
     // 整个应用共享这个连接池，SeaORM 会自动管理连接的获取和释放
-    let db = admin_iqbk_lib::db::connect(&config.database_url).await?;
+    let db = iqbk_admin_lib::db::connect(&config.database_url).await?;
     tracing::info!("数据库连接成功");
 
     // =========================================================================
