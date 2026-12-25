@@ -54,6 +54,7 @@ axum = { version = "0.8.9", features = ["multipart", "query", "json", "form", "m
 #   - "macros": sea_orm::FromQueryResult 等派生宏
 #   - "with-chrono": 时间类型支持 chrono
 #   - "with-bigdecimal": 高精度小数支持 (用于 price 等金额字段)
+#   - "with-ipnetwork",  # 对应 INET -> IpNetwork
 sea-orm = { version = "2.0.4", features = [
     "sqlx-postgres",
     "runtime-tokio-rustls",
@@ -61,6 +62,7 @@ sea-orm = { version = "2.0.4", features = [
     "with-chrono",
     "with-bigdecimal",
     "with-uuid",
+    "with-ipnetwork",  # 对应 INET -> IpNetwork
 ] }
 
 # =============================================================================

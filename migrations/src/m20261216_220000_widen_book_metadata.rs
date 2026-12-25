@@ -24,7 +24,7 @@ impl MigrationTrait for Migration {
             .get_connection()
             .execute_unprepared(
                 "ALTER TABLE books \
-                    ALTER COLUMN description TYPE VARCHAR(500), \
+                    ALTER COLUMN description TYPE VARCHAR(1000), \
                     ALTER COLUMN seo_description TYPE VARCHAR(1000); \
                  ALTER TABLE book_chapters \
                     ALTER COLUMN seo_description TYPE VARCHAR(1000);",
