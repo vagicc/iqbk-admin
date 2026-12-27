@@ -1,3 +1,5 @@
+//! SeaORM 迁移命令行入口。
+
 use sea_orm_migration::prelude::*;
 
 #[tokio::main]

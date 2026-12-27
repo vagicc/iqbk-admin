@@ -103,6 +103,7 @@ impl ArticleService {
             share: 0,
             user_id: input.user_id,
             username: input.username,
+            comment_count: 0,
             create: Some(crate::common::utils::unix_timestamp() as i64),
             last_time: Some(now()),
         };

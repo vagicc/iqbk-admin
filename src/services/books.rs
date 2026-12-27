@@ -114,6 +114,7 @@ impl BookService {
             seo_title: input.seo_title,
             seo_keywords: input.seo_keywords,
             seo_description: input.seo_description,
+            // comment_count: 0,
             create_id: input.create_id,
             create_time: Some(now()),
         };

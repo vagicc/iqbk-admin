@@ -22,6 +22,7 @@
 //! | share            | int8           | NO   | 分享数                |
 //! | user_id          | int4           | YES  | 作者 ID               |
 //! | username         | varchar(50)    | YES  | 作者名                |
+//! | comment_count    | int4           | NO   | 评论数               |
 //! | create           | int8           | YES  | 创建时间戳            |
 //! | last_time        | timestamp      | YES  | 最后更新时间          |
 
@@ -56,6 +57,7 @@ pub struct Model {
     pub share: i64,
     pub user_id: Option<i32>,
     pub username: Option<String>,
+    pub comment_count: i32,
     /// 创建时间戳
     pub create: Option<i64>,
     pub last_time: Option<chrono::NaiveDateTime>,

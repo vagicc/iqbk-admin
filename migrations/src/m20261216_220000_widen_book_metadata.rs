@@ -1,3 +1,8 @@
+//! 加宽书籍与章节元数据字段。
+//!
+//! 该迁移由共享同一数据库的 admin-iqbk 项目编写并已在本库应用；本项目迁移
+//! 需要登记相同版本，否则 sea-orm-migration 会因“已应用但缺少文件”而拒绝运行。
+
 use sea_orm_migration::prelude::*;
 
 #[derive(DeriveMigrationName)]

@@ -16,6 +16,7 @@
 //! | seo_title        | varchar(255)   | YES  | SEO 标题          |
 //! | seo_keywords     | varchar(255)   | YES  | SEO 关键词         |
 //! | seo_description  | text           | YES  | SEO 描述          |
+//! | comment_count    | int4           | NO   | 评论数            |
 //! | create_id        | int4           | YES  | 创建人 ID         |
 //! | create_time      | timestamp      | YES  | 创建时间          |
 
@@ -48,6 +49,7 @@ pub struct Model {
     pub seo_title: Option<String>,
     pub seo_keywords: Option<String>,
     pub seo_description: Option<String>,
+    // pub comment_count: i32,
     pub create_id: Option<i32>,
     pub create_time: Option<chrono::NaiveDateTime>,
 }
