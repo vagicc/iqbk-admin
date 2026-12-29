@@ -1,5 +1,9 @@
 //! 菜单管理页面
 //!
+//! 后台左侧菜单是两级结构：一级菜单（分组/页面）与二级菜单（具体页面）。
+//! 本文件渲染这三类页面：某父菜单下的子菜单列表、新增表单、修改表单，
+//! 以及新增/修改/删除的处理函数。
+//!
 //! # 路径对照
 //!
 //! | 功能         | 旧项目路径                 | 新项目路径                |
@@ -17,6 +21,22 @@
 //!
 //! 模板里同时存在 `hidden input name="is_show"` 和 `radio name="is_show"`，
 //! 所以后端用 `String` 接收再手动解析成 bool，兼容 "true"/"false"/"1"/"0"。
+//!
+//! # 本文件用到的 Rust 概念
+//!
+//! - **`#[serde(default = "default_order_by")]`**：字段缺失时调用指定函数取默认值，
+//!   比 `Default::default()` 更灵活（这里默认排序值是 1 而不是 0）。
+//! - **`impl MenuForm { fn to_input(&self) -> MenuInput }`**：把「表单结构」转成
+//!   「服务层输入结构」，两者字段类型不同（如 `Option<i16>` vs `i16`），
+//!   转换集中在一处便于维护。
+//! - **`matches!(...)` 宏**：`parse_bool` 里一次性匹配多个可能的真值字符串。
+//! - **`Path<_parent_id>`**：下划线前缀表示「必须解析但不使用」，
+//!   这里 `parent_id` 已经包含在表单的 `parent` 字段里。
+//! - **`map(Option)`**：`parent_data.map(|m| json!({...}))` 把 `Option<Model>`
+//!   映射成 `Option<Value>`，`None` 会原样保留（模板拿到 null）。
+//! - **嵌套闭包 + 嵌套 `collect`**：`left_menus_json` 里先收集子菜单再拼父菜单，
+//!   内层 `Vec<Value>` 被外层 `json!` 直接序列化成数组。
+//! - **`filter_map(|s| s.trim().parse::<i32>().ok())`**：批量删除时宽松解析 ID 串。
 
 use axum::extract::{Path, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -52,6 +72,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 // 列表
 // =============================================================================
 
+/// GET /menus/index - 顶级菜单（`parent_id = 0`）
 pub async fn list_root(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -59,6 +80,7 @@ pub async fn list_root(
     list_impl(state, session, 0).await
 }
 
+/// GET /menus/index/{parent_id} - 某个父菜单下的子菜单
 pub async fn list_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -67,6 +89,7 @@ pub async fn list_page(
     list_impl(state, session, parent_id).await
 }
 
+/// 列表的公共实现
 async fn list_impl(
     state: Arc<AppState>,
     session: OptionalSession,
@@ -74,7 +97,7 @@ async fn list_impl(
 ) -> AppResult<Response> {
     let session = require_session(session)?;
 
-    // 父菜单信息 (面包屑用)
+    // 父菜单信息 (面包屑用)；顶级列表时 parent_id=0，不需要查
     let parent_data = if parent_id > 0 {
         MenuService::find_by_id(&state.db, parent_id).await?
     } else {
@@ -101,6 +124,7 @@ async fn list_impl(
         })
         .collect();
 
+    // Option<Model> → Option<Value>；None 会在模板里变成 null
     let parent_json = parent_data.map(|m| {
         json!({
             "id": m.id,
@@ -129,6 +153,10 @@ async fn list_impl(
 // 新增
 // =============================================================================
 
+/// GET /menus/create/{parent_id} - 新增表单
+///
+/// 表单里有三个下拉框：`department`（一级菜单）、`menus`（父菜单树）、
+/// 以及由路径传入的 `parent_id` 默认值。
 pub async fn create_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -157,29 +185,40 @@ pub async fn create_page(
 /// 注意: is_show 用 String 接收，因为模板里既有 hidden input 又有 radio。
 #[derive(Debug, Deserialize)]
 pub struct MenuForm {
+    /// 菜单名称
     pub name: String,
+    /// 对应路径（分组型菜单可留空）
     #[serde(default)]
     pub path_full: String,
+    /// 层级：1=一级, 2=二级
     #[serde(default)]
     pub level: i16,
+    /// 排序值（未提交时默认 1）
     #[serde(default = "default_order_by")]
     pub order_by: i16,
+    /// 图标 class
     #[serde(default)]
     pub icon: String,
+    /// 父菜单 ID（0 表示顶级）
     #[serde(default)]
     pub parent: i32,
+    /// 所属部门（项目里复用一级菜单 ID）
     #[serde(default)]
     pub department: i32,
+    /// 是否显示，原始字符串形式（"1"/"true"/"on"…）
     #[serde(default)]
     pub is_show: String,
 }
 
+/// `order_by` 的默认值提供者，供 `#[serde(default = ...)]` 引用
 fn default_order_by() -> i16 {
     1
 }
 
 impl MenuForm {
     /// 把表单转成 Service 层输入
+    ///
+    /// 空字符串统一转 `None`、布尔值统一解析，避免脏值进库。
     fn to_input(&self) -> MenuInput {
         MenuInput {
             order_by: self.order_by,
@@ -194,6 +233,7 @@ impl MenuForm {
     }
 }
 
+/// POST /menus/create/{parent_id} - 提交新增
 pub async fn do_create(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -211,6 +251,7 @@ pub async fn do_create(
 // 修改
 // =============================================================================
 
+/// GET /menus/edit/{id} - 修改表单
 pub async fn edit_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -218,6 +259,7 @@ pub async fn edit_page(
 ) -> AppResult<Response> {
     let session = require_session(session)?;
 
+    // 菜单不存在 → 提示页，而不是 500
     let menu = match MenuService::find_by_id(&state.db, id).await? {
         Some(m) => m,
         None => return Ok(hint_page(&state, "/menus/index", "查无此数据: menus 表")),
@@ -252,6 +294,7 @@ pub async fn edit_page(
     Ok(Html(html).into_response())
 }
 
+/// POST /menus/edit/{id} - 提交修改
 pub async fn do_edit(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -269,6 +312,7 @@ pub async fn do_edit(
 // 删除
 // =============================================================================
 
+/// GET /menus/delete/{id} - 删除单个菜单后跳回列表
 pub async fn do_delete(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -276,6 +320,7 @@ pub async fn do_delete(
 ) -> AppResult<Response> {
     let _session = require_session(session)?;
 
+    // 忽略「不存在」的错误，保持与旧项目一致
     let _ = MenuService::delete(&state.db, id).await;
     Ok(Redirect::to("/menus/index").into_response())
 }
@@ -283,10 +328,12 @@ pub async fn do_delete(
 /// 批量删除表单
 #[derive(Debug, Deserialize)]
 pub struct BatchDeleteForm {
+    /// 逗号分隔的菜单 ID
     #[serde(default)]
     pub del_ids: String,
 }
 
+/// POST /menus/delete - 批量删除
 pub async fn do_batch_delete(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -311,7 +358,7 @@ pub async fn do_batch_delete(
 // 内部辅助
 // =============================================================================
 
-/// 获取一级菜单 (department 下拉用)
+/// 获取一级菜单（`department` 下拉用）
 async fn level1_json(state: &AppState) -> AppResult<Value> {
     let menus = MenuService::get_by_level(&state.db, 1).await?;
     let list: Vec<Value> = menus
@@ -321,12 +368,13 @@ async fn level1_json(state: &AppState) -> AppResult<Value> {
     Ok(json!(list))
 }
 
-/// 获取带层级的菜单树 (parent 下拉用)
+/// 获取带层级的菜单树（`parent` 下拉用，用 role_id=1 取全部菜单）
 async fn left_menus_json(state: &AppState) -> AppResult<Value> {
     let menus = MenuService::build_left_menus(&state.db, 1).await?;
     let list: Vec<Value> = menus
         .iter()
         .map(|m| {
+            // 先构造子菜单数组，再放进父节点
             let child: Vec<Value> = m
                 .child
                 .iter()
@@ -342,7 +390,7 @@ async fn left_menus_json(state: &AppState) -> AppResult<Value> {
     Ok(json!(list))
 }
 
-/// 渲染提示页
+/// 渲染提示页（3 秒后自动跳转）
 fn hint_page(state: &AppState, jump_url: &str, message: &str) -> Response {
     let mut data = Map::new();
     data.insert("jump_url".to_string(), Value::String(jump_url.to_string()));
@@ -364,6 +412,8 @@ fn non_empty(s: String) -> Option<String> {
 }
 
 /// 把模板里可能出现的多种 bool 表示统一解析
+///
+/// `matches!` 把「多个候选值」写成一个模式，比一串 `||` 更清晰。
 fn parse_bool(s: &str) -> bool {
     matches!(
         s.trim().to_lowercase().as_str(),

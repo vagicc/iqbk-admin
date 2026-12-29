@@ -1,8 +1,14 @@
-//! 中间件 (Middleware) 模块入口
+//! 中间件 / 请求提取器模块入口
+//!
+//! 本模块负责「请求进入业务逻辑之前」的事情：解析 Cookie、校验登录态、
+//! 检查权限。拆成两个子模块：
+//!
+//! - [`session`]：Cookie 编解码 + `Session` 提取器（含登录与权限校验）
+//! - [`auth`]：`RequireAuth` 别名 + 手动权限检查辅助函数
 //!
 //! # 旧项目 vs 新项目
 //!
-//! 旧项目用 warp 的 `Filter` 做请求管道:
+//! 旧项目用 warp 的 `Filter` 做请求管道（只能在路由上串起来）:
 //! ```rust,no_run
 //! // 旧项目 warp 写法
 //! warp::get()
@@ -12,35 +18,37 @@
 //!     .recover(session::inaccessible);
 //! ```
 //!
-//! 新项目 axum 用 Tower 的 Service + Layer 做中间件:
+//! 新项目 axum 有两种选择：Tower 中间件，或**提取器**。
 //! ```rust,no_run
-//! // 新项目 axum 写法
+//! // 方式一: Tower 中间件
 //! Router::new()
 //!     .route("/api/admins", get(admins_controller::list))
-//!     .route_layer(middleware::from_fn(require_auth));  // 中间件
+//!     .route_layer(middleware::from_fn(require_auth));
 //! ```
 //!
-//! 或者统一在路由组上加:
 //! ```rust,no_run
-//! let protected = Router::new()
-//!     .route_layer(middleware::from_fn_with_state(state, require_auth_with_state));
+//! // 方式二（本项目采用）: 在 handler 参数里写 Session，框架自动校验
+//! async fn list(session: Session) { /* 能进到这里说明已登录 */ }
 //! ```
 //!
-//! # 中间件的工作原理
+//! # 为什么本项目选提取器?
 //!
-//! Tower 的中间件是一个 `Service` 包装:
-//! - 每个请求先经过中间件
-//! - 中间件可以检查 cookie/header, 验证身份, 附加数据
-//! - 然后把请求交给下一个 Service (通常是 handler)
+//! axum 的 `FromRequestParts` trait 让我们把「取 Cookie → 校验 → 查出用户」
+//! 封装成一个类型。handler 只要声明参数类型，框架就会在调用前完成校验，
+//! 失败则短路返回错误响应。相比中间件，它更直观、更类型安全：
+//! **没拿到 `Session` 就拿不到用户身份，不可能忘记鉴权**。
 //!
-//! axum 提供了 `FromRequestParts` trait, 让我们用提取器的方式拿 Cookie/Header.
-//! 所以新项目简化了: 直接在 handler 里用 `CookieJar` 提取器,
-//! 而不是用中间件拦截. 这比 Tower 中间件更直观.
+//! # 本文件用到的 Rust 概念
+//!
+//! - **`pub mod` / `pub use`**：声明子模块，并把常用项提升到本模块路径，
+//!   于是外部只需 `use crate::middleware::Session;`。
+//! - **重导出（re-export）让接口稳定**：将来把 `Session` 挪到别的文件，
+//!   只要这个 `pub use` 还在，调用方代码一行都不用改。
 
-pub mod auth;
-pub mod session; // 会话 / Cookie 处理 // 认证提取器 (RequireAuth)
+pub mod auth; // 认证辅助（RequireAuth 别名、权限检查）
+pub mod session; // 会话 / Cookie 处理与 Session 提取器
 
-// 重新导出常用的
+// 重新导出常用的，简化外部 `use` 路径
 pub use auth::RequireAuth;
 pub use session::{
     build_cookie_header, clear_cookie_header, decode_session_cookie, encode_session_cookie,

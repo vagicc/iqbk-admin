@@ -1,5 +1,8 @@
 //! 专栏管理页面
 //!
+//! 专栏（`column` 表）是「付费内容合集」的载体，字段比文章多出价格、销量等。
+//! 页面提供列表、新增、修改、删除与批量删除。
+//!
 //! # 路径对照
 //!
 //! | 功能       | 旧项目路径              | 新项目路径               |
@@ -16,6 +19,18 @@
 //!
 //! 数据库是 PostgreSQL `money` 类型，SeaORM 实体用 `BigDecimal`。
 //! 表单提交的是字符串（如 "9.99"），这里直接转成 `BigDecimal`。
+//!
+//! # 本文件用到的 Rust 概念
+//!
+//! - **`std::str::FromStr`**：`BigDecimal::from_str(s)` 要求 trait 在作用域内。
+//! - **`Option::as_ref().and_then(...)`**：价格是 `Option<String>`，
+//!   先 `as_ref` 借出 `&String`，再 `and_then` 解析，解析失败返回 `None`。
+//! - **`Option<String>` 直接透传**：`surface_plot` 等可空字段不做空串归一，
+//!   由 service 层决定如何处理。
+//! - **`json!` 打印 BigDecimal**：`BigDecimal` 实现了 `Serialize`，
+//!   模板里会得到字符串/数字形式，可直接显示。
+//! - **`match Option` 提前返回**：查不到专栏就渲染提示页。
+//! - **`_session`**：只触发登录校验。
 
 use axum::extract::{Path, Query, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -54,13 +69,18 @@ pub fn routes() -> Router<Arc<AppState>> {
 // 列表
 // =============================================================================
 
+/// 专栏列表查询参数
 #[derive(Debug, Deserialize)]
 pub struct ColumnQuery {
+    /// 标题关键字
     pub title: Option<String>,
+    /// 副标题关键字
     pub subhead: Option<String>,
+    /// 作者关键字
     pub author: Option<String>,
 }
 
+/// GET /column/index - 列表第 1 页
 pub async fn list_first(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -69,6 +89,7 @@ pub async fn list_first(
     list_impl(state, session, 1, query).await
 }
 
+/// GET /column/index/{page} - 列表第 N 页
 pub async fn list_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -78,6 +99,7 @@ pub async fn list_page(
     list_impl(state, session, page, query).await
 }
 
+/// 列表的公共实现
 async fn list_impl(
     state: Arc<AppState>,
     session: OptionalSession,
@@ -90,6 +112,7 @@ async fn list_impl(
         page,
         per_page: state.config.per_page,
     };
+    // 三个关键字都要 clone（回填时还要用）
     let filter = ListFilter {
         title: query.title.clone(),
         subhead: query.subhead.clone(),
@@ -123,6 +146,7 @@ async fn list_impl(
         "pages".to_string(),
         json!(params.page_links(&state.config.base_url, "column/index", paged.total)),
     );
+    // 回填筛选条件
     data.insert(
         "get".to_string(),
         json!({
@@ -147,6 +171,7 @@ async fn list_impl(
 // 新增
 // =============================================================================
 
+/// GET /column/create - 新增表单
 pub async fn create_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -164,26 +189,42 @@ pub async fn create_page(
     Ok(Html(html).into_response())
 }
 
-/// 专栏表单
+/// 专栏表单（新增与修改共用）
 #[derive(Debug, Deserialize)]
 pub struct ColumnForm {
+    /// 标题（必填）
     pub title: String,
+    /// 副标题（必填）
     pub subhead: String,
+    /// 表面情节/简介
     pub surface_plot: Option<String>,
+    /// 作者
     pub author: Option<String>,
+    /// 摘要
     pub excerpt: Option<String>,
     /// 价格，表单里是字符串，如 "9.99"
     pub price: Option<String>,
+    /// 浏览量（不参与入库，仅表单占位）
     pub visit: Option<i64>,
+    /// 收藏数（不参与入库，仅表单占位）
     pub collect: Option<i64>,
+    /// 章节数量
     pub amount: Option<i32>,
+    /// 是否完结
     pub complete: Option<i32>,
+    /// SEO 标题
     pub seo_title: Option<String>,
+    /// SEO 关键词
     pub seo_keywords: Option<String>,
+    /// SEO 描述
     pub seo_description: Option<String>,
 }
 
 impl ColumnForm {
+    /// 价格字符串 → BigDecimal；空或非法都得到 `None`
+    ///
+    /// `as_ref()` 借用内部 `String`，`and_then` 里再解析，
+    /// 这样不会消耗 `self.price`（后面还要用到 `form` 的其它字段）。
     fn price_decimal(&self) -> Option<bigdecimal::BigDecimal> {
         self.price
             .as_ref()
@@ -191,6 +232,7 @@ impl ColumnForm {
     }
 }
 
+/// POST /column/create - 提交新增
 pub async fn do_create(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -213,6 +255,7 @@ pub async fn do_create(
             seo_title: form.seo_title,
             seo_keywords: form.seo_keywords,
             seo_description: form.seo_description,
+            // 创建人 = 当前登录管理员
             create_id: Some(session.admin.id),
         },
     )
@@ -225,6 +268,7 @@ pub async fn do_create(
 // 修改
 // =============================================================================
 
+/// GET /column/edit/{id} - 修改表单
 pub async fn edit_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -232,6 +276,7 @@ pub async fn edit_page(
 ) -> AppResult<Response> {
     let session = require_session(session)?;
 
+    // 专栏不存在 → 提示页并跳回列表
     let col = match ColumnService::find_by_id(&state.db, id).await? {
         Some(c) => c,
         None => return Ok(hint_page(&state, "/column/index", "查无此数据: column 表")),
@@ -271,6 +316,10 @@ pub async fn edit_page(
     Ok(Html(html).into_response())
 }
 
+/// POST /column/edit/{id} - 提交修改
+///
+/// 复用 `CreateColumnInput`，但 `create_id` 传 `None`，
+/// 表示「不要覆盖原来的创建人」。
 pub async fn do_edit(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -307,6 +356,7 @@ pub async fn do_edit(
 // 删除
 // =============================================================================
 
+/// GET /column/delete/{id} - 删除单个专栏后跳回列表
 pub async fn do_delete(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -314,6 +364,7 @@ pub async fn do_delete(
 ) -> AppResult<Response> {
     let _session = require_session(session)?;
 
+    // 忽略「不存在」的错误
     let _ = ColumnService::delete(&state.db, id).await;
     Ok(Redirect::to("/column/index").into_response())
 }
@@ -321,6 +372,7 @@ pub async fn do_delete(
 /// 批量删除表单 (del_ids 逗号分隔)
 #[derive(Debug, Deserialize)]
 pub struct BatchDeleteForm {
+    /// 逗号分隔的专栏 ID
     #[serde(default)]
     pub del_ids: String,
 }
@@ -332,6 +384,7 @@ pub async fn do_expurgate(
     Form(form): Form<BatchDeleteForm>,
 ) -> AppResult<Response> {
     let _session = require_session(session)?;
+    // 非法片段跳过；单个删除失败也不影响其它 ID
     for raw in form.del_ids.split(',') {
         if let Ok(id) = raw.trim().parse::<i32>() {
             let _ = ColumnService::delete(&state.db, id).await;
@@ -344,6 +397,7 @@ pub async fn do_expurgate(
 // 内部辅助
 // =============================================================================
 
+/// 渲染提示页（3 秒后自动跳转）
 fn hint_page(state: &AppState, jump_url: &str, message: &str) -> Response {
     let mut data = Map::new();
     data.insert("jump_url".to_string(), Value::String(jump_url.to_string()));

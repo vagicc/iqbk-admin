@@ -1,4 +1,22 @@
 //! 文章分类管理页面
+//!
+//! 维护 `article_category` 表（文章分类及其 SEO 信息）。相比其他页面，
+//! 这里的表单自带 `validate()`：分类名不能为空、`show` 只能是 0 或 1，
+//! 校验通过后才转成 service 的输入结构。
+//!
+//! # 本文件用到的 Rust 概念
+//!
+//! - **`#[derive(Clone, Deserialize, Serialize)]`**：查询参数既要从 URL 反序列化，
+//!   又要序列化回模板做「条件回填」（`serde_json::to_value(&query)`）。
+//! - **`#[serde(default = "default_show")]`**：字段缺失时调用指定函数取默认值，
+//!   这里默认「显示」。
+//! - **`impl CategoryForm`**：同一结构体上定义 `validate(&self)` 与
+//!   `into_input(self)` —— 前者借用、后者取走所有权，各自只用需要的部分。
+//! - **`(0..=1).contains(&self.show)`**：用区间做范围校验，比 `x < 0 || x > 1` 清晰。
+//! - **`AppResult<()>`**：只表示成败、不携带值的返回类型（`()` 是单元类型）。
+//! - **`serde_json::to_value(...)?`**：Model 实现了 `Serialize`，可直接转模板变量。
+//! - **`if let Ok(id) = raw.trim().parse::<i32>()`**：批量删除时只处理能解析的项，
+//!   非法项静默跳过。
 
 use axum::extract::{Path, Query, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -17,6 +35,7 @@ use crate::services::article_category::{
 use crate::template::{render_page, render_single};
 use crate::AppState;
 
+/// 文章分类页面路由
 pub fn routes() -> Router<Arc<AppState>> {
     use axum::routing::{get, post};
     Router::new()
@@ -33,12 +52,16 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/article-category/expurgate/", post(do_expurgate))
 }
 
+/// 列表查询参数
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CategoryQuery {
+    /// 分类名关键字
     pub category: Option<String>,
+    /// 是否显示（0/1）
     pub show: Option<i16>,
 }
 
+/// GET /article-category/index - 列表第 1 页
 async fn list_first(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -47,6 +70,7 @@ async fn list_first(
     list_impl(state, session, 1, query).await
 }
 
+/// GET /article-category/index/{page} - 列表第 N 页
 async fn list_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -56,6 +80,7 @@ async fn list_page(
     list_impl(state, session, page, query).await
 }
 
+/// 列表的公共实现
 async fn list_impl(
     state: Arc<AppState>,
     session: OptionalSession,
@@ -78,6 +103,7 @@ async fn list_impl(
     .await?;
     let mut data = Map::new();
     data.insert("list_len".into(), json!(paged.total));
+    // Model 实现了 Serialize，直接转换即可
     data.insert("list".into(), serde_json::to_value(paged.items)?);
     data.insert(
         "pages".into(),
@@ -87,6 +113,7 @@ async fn list_impl(
             paged.total
         )),
     );
+    // 查询参数本身也实现了 Serialize，可直接回填到模板
     data.insert("get".into(), serde_json::to_value(&query)?);
     let html = render_page(
         &state.db,
@@ -99,6 +126,7 @@ async fn list_impl(
     Ok(Html(html).into_response())
 }
 
+/// GET /article-category/create - 新增表单
 async fn create_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -115,26 +143,37 @@ async fn create_page(
     Ok(Html(html).into_response())
 }
 
+/// 分类表单（新增与修改共用）
 #[derive(Debug, Deserialize)]
 pub struct CategoryForm {
+    /// 分类名（必填）
     pub category: String,
+    /// 排序值
     #[serde(default)]
     pub order_by: i16,
+    /// 是否显示：0/1（缺失时默认 1）
     #[serde(default = "default_show")]
     pub show: i16,
+    /// SEO 标题
     #[serde(default)]
     pub seo_title: String,
+    /// SEO 关键词
     #[serde(default)]
     pub seo_keywords: String,
+    /// SEO 描述
     #[serde(default)]
     pub seo_description: String,
 }
 
+/// `show` 的默认值提供者（默认显示）
 fn default_show() -> i16 {
     1
 }
 
 impl CategoryForm {
+    /// 表单校验：分类名非空、`show` 只能是 0 或 1
+    ///
+    /// 返回 `AppResult<()>`：成功时是 `Ok(())`，失败时带具体原因。
     fn validate(&self) -> AppResult<()> {
         if self.category.trim().is_empty() {
             return Err(AppError::Validation("分类名不能为空".into()));
@@ -145,6 +184,7 @@ impl CategoryForm {
         Ok(())
     }
 
+    /// 把表单转成 service 层输入（消费 self，避免再复制一遍字符串）
     fn into_input(self) -> CategoryInput {
         CategoryInput {
             category: self.category,
@@ -157,23 +197,28 @@ impl CategoryForm {
     }
 }
 
+/// POST /article-category/create - 提交新增
 async fn do_create(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
     Form(form): Form<CategoryForm>,
 ) -> AppResult<Response> {
     let session = require_session(session)?;
+    // 先校验再入库；`?` 会直接返回校验错误
     form.validate()?;
+    // 第三个参数是操作人 ID，service 用它写「创建人」
     ArticleCategoryService::create(&state.db, form.into_input(), session.admin.id).await?;
     hint(&state, "/article-category/index", "新增文章分类成功！")
 }
 
+/// GET /article-category/edit/{id} - 修改表单
 async fn edit_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
     Path(id): Path<i32>,
 ) -> AppResult<Response> {
     let session = require_session(session)?;
+    // 查不到就提示并跳回列表
     let category = match ArticleCategoryService::find_by_id(&state.db, id).await? {
         Some(category) => category,
         None => {
@@ -197,6 +242,7 @@ async fn edit_page(
     Ok(Html(html).into_response())
 }
 
+/// POST /article-category/edit/{id} - 提交修改
 async fn do_edit(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -209,6 +255,7 @@ async fn do_edit(
     hint(&state, "/article-category/index", "文章分类修改成功")
 }
 
+/// GET /article-category/delete/{id} - 删除单个分类
 async fn delete(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -222,6 +269,7 @@ async fn delete(
 /// 批量删除表单 (del_ids 逗号分隔)
 #[derive(Debug, Deserialize)]
 pub struct BatchDeleteForm {
+    /// 逗号分隔的分类 ID
     #[serde(default)]
     pub del_ids: String,
 }
@@ -233,6 +281,7 @@ async fn do_expurgate(
     Form(form): Form<BatchDeleteForm>,
 ) -> AppResult<Response> {
     let _session = require_session(session)?;
+    // `if let Ok(id)`：解析失败的片段直接跳过，不影响其它 ID
     for raw in form.del_ids.split(',') {
         if let Ok(id) = raw.trim().parse::<i32>() {
             let _ = ArticleCategoryService::delete(&state.db, id).await;
@@ -241,6 +290,7 @@ async fn do_expurgate(
     Ok(Redirect::to("/article-category/index").into_response())
 }
 
+/// 渲染提示页（3 秒后自动跳转）
 fn hint(state: &AppState, jump_url: &str, message: &str) -> AppResult<Response> {
     let mut data = Map::new();
     data.insert("jump_url".into(), Value::String(jump_url.into()));

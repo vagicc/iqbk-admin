@@ -1,15 +1,36 @@
 //! 创建本地用户与第三方登录绑定表。
+//!
+//! 前台用户体系（`users`）与后台管理员（`admins`）完全独立：
+//! 用户走邮箱/手机注册，也可以通过 `user_oauth` 绑定 GitHub、Google、微信等第三方账号。
+//! 本迁移同时建了两张表、若干唯一索引与一个「自动维护 update_time」的触发器。
+//!
+//! # 本文件用到的 Rust 概念
+//!
+//! - **`#[derive(DeriveMigrationName)]`**：生成 `MigrationName` 实现，
+//!   让迁移框架能识别这条迁移的版本号（取自文件名）。
+//! - **`#[async_trait::async_trait]`**：把 trait 里的 `async fn` 转成
+//!   返回装箱 `Future` 的普通方法，从而可以让 `MigrationTrait` 拥有异步方法。
+//! - **`impl MigrationTrait for Migration`**：第三方 trait 的实现块，
+//!   必须提供 `up`（正向）与 `down`（回滚）两个方法。
+//! - **`r#"..."#` 原始字符串**：SQL 里的 `'单引号'`、`$$ ... $$` 都不需要转义，
+//!   也不必担心换行与缩进被吞掉。
+//! - **`execute_unprepared(...)`**：整段 SQL 直接执行，返回 `Result<_, DbErr>`，
+//!   `?` 会把数据库错误抛给迁移框架。
+//! - **`Result<(), DbErr>`**：迁移方法的固定返回类型，成功只表示「没有出错」。
 
 use sea_orm_migration::prelude::*;
 
+/// 迁移入口类型（类型名参与迁移标识的生成）
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
+    /// 正向迁移：建 `users`、`user_oauth` 两张表，加索引与触发器
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()
+            // 全部语句放在一段 SQL 里执行；`IF NOT EXISTS` 保证可重复执行
             .execute_unprepared(
                 r#"
                 CREATE TABLE IF NOT EXISTS users (
@@ -102,6 +123,7 @@ impl MigrationTrait for Migration {
         Ok(())
     }
 
+    /// 回滚：先删绑定表再删用户表（外键依赖要求这个顺序），最后清理触发器函数
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()

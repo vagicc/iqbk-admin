@@ -1,5 +1,13 @@
 //! 文章管理页面
 //!
+//! 后台的文章增删改查。文章数据拆成两张表，本文件要同时处理：
+//!
+//! - `article`        : 标题、分类、SEO 等元信息
+//! - `article_content`: 正文内容（主键就是 `article_id`）
+//!
+//! 具体的两表写入由 `services::articles::ArticleService` 负责，
+//! 页面层只把表单字段拼成 service 的输入结构。
+//!
 //! # 路径对照
 //!
 //! | 功能       | 旧项目路径              | 新项目路径               |
@@ -11,13 +19,21 @@
 //! | 修改表单   | GET /article/edit/{id}  | GET /article/edit/{id}   |
 //! | 提交修改   | POST /article/edit/{id} | POST /article/edit/{id}  |
 //!
-//! # 数据表关系
+//! # 本文件用到的 Rust 概念
 //!
-//! 文章分两张表：
-//! - `article`        : 标题、分类、SEO 等元信息
-//! - `article_content`: 正文内容 (主键就是 article_id)
-//!
-//! 所以新增/修改文章需要同时操作两张表。
+//! - **`Option<T>` 表单字段**：`summary` / `content` / SEO 三项都允许不传，
+//!   用 `Option<String>` 接收；`#[serde(default)]` 让「字段完全缺失」也不报错。
+//! - **`unwrap_or_default()`**：`Option<String>` → `String`（`None` 变空串），
+//!   正文为空时也能正常写库。
+//! - **元组解构**：`let (article, content) = match ...` 从 service 返回的
+//!   `Option<(Model, Model)>` 里一次取出两张表的数据。
+//! - **`match` 分支里 `return`**：`None => { return Ok(hint_page(...)) }`，
+//!   配合块的最后一个表达式使用，让错误分支提前结束函数。
+//! - **`json!` 嵌套对象**：详情页把文章与正文分别放进 `edit` 与 `article_content`
+//!   两个变量，模板按需取用。
+//! - **`filter_map(|s| s.trim().parse::<i32>().ok())`**：批量删除时宽松解析 ID。
+//! - **`|(id, title)|` 元组解构的闭包参数**：下拉数据来自 `all_id_title`
+//!   返回的 `Vec<(i32, String)>`。
 
 use axum::extract::{Path, Query, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -62,12 +78,17 @@ pub fn routes() -> Router<Arc<AppState>> {
 /// 列表查询参数 (与旧项目 GetQuery 对应)
 #[derive(Debug, Deserialize)]
 pub struct ArticleQuery {
+    /// 标题关键字
     pub title: Option<String>,
+    /// 分类 ID
     pub category_id: Option<i32>,
+    /// 专栏 ID
     pub columns_id: Option<i32>,
+    /// 是否发布（0/1）
     pub available: Option<i16>,
 }
 
+/// GET /article/index - 列表第 1 页
 pub async fn list_first(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -76,6 +97,7 @@ pub async fn list_first(
     list_impl(state, session, 1, query).await
 }
 
+/// GET /article/index/{page} - 列表第 N 页
 pub async fn list_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -85,6 +107,7 @@ pub async fn list_page(
     list_impl(state, session, page, query).await
 }
 
+/// 列表的公共实现
 async fn list_impl(
     state: Arc<AppState>,
     session: OptionalSession,
@@ -97,6 +120,7 @@ async fn list_impl(
         page,
         per_page: state.config.per_page,
     };
+    // 查询参数 → 服务层筛选结构（`title` 需要 clone，后面回填时还要用）
     let filter = ListFilter {
         title: query.title.clone(),
         category_id: query.category_id,
@@ -130,6 +154,7 @@ async fn list_impl(
         "pages".to_string(),
         json!(params.page_links(&state.config.base_url, "article/index", paged.total)),
     );
+    // 回填筛选条件，翻页时不丢失
     data.insert(
         "get".to_string(),
         json!({
@@ -155,6 +180,7 @@ async fn list_impl(
 // 新增
 // =============================================================================
 
+/// GET /article/create - 新增表单（带分类、专栏下拉数据）
 pub async fn create_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -176,27 +202,40 @@ pub async fn create_page(
     Ok(Html(html).into_response())
 }
 
-/// 文章表单
+/// 文章表单（新增与修改共用）
 #[derive(Debug, Deserialize)]
 pub struct ArticleForm {
+    /// 标题（必填）
     pub title: String,
+    /// 作者名（可空，实际以登录用户为准）
     #[serde(default)]
     pub username: String,
+    /// 导航 ID
     pub nav_id: Option<i32>,
+    /// 分类 ID
     pub category_id: Option<i32>,
+    /// 分类名（冗余字段）
     #[serde(default)]
     pub category: Option<String>,
+    /// 专栏 ID（缺失时默认 0，表示不归属任何专栏）
     #[serde(default)]
     pub columns_id: i32,
+    /// 是否发布（0/1，缺失时默认 0）
     #[serde(default)]
     pub available: i16,
+    /// 摘要
     pub summary: Option<String>,
+    /// 正文
     pub content: Option<String>,
+    /// SEO 标题
     pub seo_title: Option<String>,
+    /// SEO 关键词
     pub seo_keywords: Option<String>,
+    /// SEO 描述
     pub seo_description: Option<String>,
 }
 
+/// POST /article/create - 提交新增
 pub async fn do_create(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -218,6 +257,7 @@ pub async fn do_create(
             columns_id: Some(form.columns_id),
             available: Some(form.available),
             nav_id: form.nav_id,
+            // 作者信息以「当前登录用户」为准，忽略表单里的 username
             user_id: Some(session.admin.id),
             username: Some(session.admin.username.clone()),
             content: form.content.unwrap_or_default(),
@@ -232,6 +272,7 @@ pub async fn do_create(
 // 修改
 // =============================================================================
 
+/// GET /article/edit/{id} - 修改表单（文章信息 + 正文）
 pub async fn edit_page(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -239,6 +280,7 @@ pub async fn edit_page(
 ) -> AppResult<Response> {
     let session = require_session(session)?;
 
+    // 元组解构：一次拿到元信息与正文
     let (article, content) = match ArticleService::find_with_content(&state.db, id).await? {
         Some(v) => v,
         None => {
@@ -289,6 +331,7 @@ pub async fn edit_page(
     Ok(Html(html).into_response())
 }
 
+/// POST /article/edit/{id} - 提交修改
 pub async fn do_edit(
     State(state): State<Arc<AppState>>,
     session: OptionalSession,
@@ -339,6 +382,7 @@ pub async fn do_delete(
 /// 批量删除表单 (del_ids 为逗号分隔的 ID，由模板里的 checkboxDelete 填充)
 #[derive(Debug, Deserialize)]
 pub struct BatchDeleteForm {
+    /// 逗号分隔的文章 ID
     #[serde(default)]
     pub del_ids: String,
 }
@@ -377,7 +421,7 @@ async fn category_json(state: &AppState) -> AppResult<Value> {
     Ok(json!(list))
 }
 
-/// 专栏下拉数据
+/// 专栏下拉数据（`all_id_title` 直接返回 `(id, title)` 元组）
 async fn column_json(state: &AppState) -> AppResult<Value> {
     let cols = ColumnService::all_id_title(&state.db).await?;
     let list: Vec<Value> = cols
@@ -387,6 +431,7 @@ async fn column_json(state: &AppState) -> AppResult<Value> {
     Ok(json!(list))
 }
 
+/// 渲染提示页（3 秒后自动跳转）
 fn hint_page(state: &AppState, jump_url: &str, message: &str) -> Response {
     let mut data = Map::new();
     data.insert("jump_url".to_string(), Value::String(jump_url.to_string()));

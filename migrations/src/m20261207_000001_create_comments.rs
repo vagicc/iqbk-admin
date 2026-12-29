@@ -2,17 +2,36 @@
 //!
 //! 评论表按 `target_type` 使用 LIST 分区，书籍和文章分别存入对应物理分区。
 //! `target_type + id` 是分区表所需的复合主键，子评论使用该复合键建立自引用。
+//!
+//! # 本文件用到的 Rust 概念
+//!
+//! - **`#[derive(DeriveMigrationName)]`**：宏会把 `Migration` 这个类型名解析成
+//!   迁移版本号（这里来自文件名 `m20261207_000001_*`），并生成 `MigrationName` 实现，
+//!   迁移记录表靠它识别「这条迁移是否已执行」。
+//! - **`#[async_trait::async_trait]`**：trait 里的 `async fn` 目前需要这个宏
+//!   转译成返回 `Pin<Box<dyn Future>>` 的普通函数；SeaORM 的 `MigrationTrait`
+//!   就是这种写法。
+//! - **`impl MigrationTrait for Migration`**：实现第三方 trait，必须把 `up`/`down`
+//!   两个方法都写全，否则编译报「missing items」。
+//! - **`r#"..."#` 原始字符串**：内部可以随意出现双引号和反斜杠，无需转义；
+//!   SQL 里的单引号、`$$` 都不会影响 Rust 的字符串边界。
+//! - **`execute_unprepared(...)`**：直接执行整段 SQL 文本（不走参数绑定），
+//!   适合 DDL；返回 `Result<_, DbErr>`，用 `?` 传播错误。
+//! - **`Result<(), DbErr>`**：迁移方法固定签名，成功只表示「没出错」，故用 `()`。
 
 use sea_orm_migration::prelude::*;
 
+/// 迁移入口类型，名字被 `DeriveMigrationName` 用来生成唯一标识
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
+    /// 正向迁移：建表、建分区、建索引、建触发器，并给书籍/文章加 `comment_count` 列
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()
+            // 整段 SQL 一次性提交：PostgreSQL 支持在事务中执行 DDL
             .execute_unprepared(
                 r#"
                 CREATE TABLE comments (
@@ -130,6 +149,7 @@ impl MigrationTrait for Migration {
         Ok(())
     }
 
+    /// 回滚：删掉新增的计数列与评论表（`CASCADE` 连带分区、索引）
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()
